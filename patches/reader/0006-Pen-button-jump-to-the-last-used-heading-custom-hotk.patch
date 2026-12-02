@@ -1,0 +1,349 @@
+From 0e7456eea7ccd830902c35c272a90e9b8dcc79ba Mon Sep 17 00:00:00 2001
+From: ci <ci@example.invalid>
+Date: Wed, 2 Dec 2026 16:14:16 +0000
+Subject: [PATCH] Pen button: jump to the last used heading; custom hotkeys;
+ configurable pencil for the Draw tool
+
+---
+ src/common/hotkeys.mjs         | 83 ++++++++++++++++++++++++++++++++++
+ src/common/keyboard-manager.js |  9 ++++
+ src/common/pen-actions.mjs     | 12 +++--
+ src/common/presets.mjs         |  9 ++++
+ src/common/reader.js           | 40 ++++++++++++++--
+ test/common/hotkeys.test.mjs   | 54 ++++++++++++++++++++++
+ 6 files changed, 200 insertions(+), 7 deletions(-)
+ create mode 100644 src/common/hotkeys.mjs
+ create mode 100644 test/common/hotkeys.test.mjs
+
+diff --git a/src/common/hotkeys.mjs b/src/common/hotkeys.mjs
+new file mode 100644
+index 0000000..e0fc143
+--- /dev/null
++++ b/src/common/hotkeys.mjs
+@@ -0,0 +1,83 @@
++// Custom hotkeys for the annotation tools and presets. Pure logic (test/common/hotkeys.test.mjs); reader.js executes the action.
++//
++// Setting text, one binding per line:  <action> = <keys>   e.g.  "note = N",  "h3 = Alt+3",  "image = Ctrl+Shift+I".
++// Lines starting with # and lines without keys are ignored.
++
++import { presetById } from './presets.mjs';
++
++/** Tool hotkeys; every preset id (h1, h2, ..., fact, bold, ...) and the pen-button actions below work as well. */
++export const TOOL_HOTKEY_ACTIONS = ['note', 'image', 'text', 'draw', 'eraser', 'pointer'];
++export const MISC_HOTKEY_ACTIONS = ['penOnly', 'nextPreset', 'previousPreset', 'defaultPreset', 'lastHeading'];
++
++const MODIFIERS = { ctrl: 'ctrl', control: 'ctrl', alt: 'alt', option: 'alt', shift: 'shift', cmd: 'meta', meta: 'meta', command: 'meta' };
++
++/** "Ctrl+Shift+I" -> { ctrl, alt, shift, meta, key: 'i' }; null if there is no key. */
++export function parseCombo(text) {
++	const combo = { ctrl: false, alt: false, shift: false, meta: false, key: '' };
++	for (const raw of String(text ?? '').split(/\+|(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])/)) {
++		const part = raw.trim().toLowerCase();
++		if (!part) {
++			continue;
++		}
++		if (MODIFIERS[part]) {
++			combo[MODIFIERS[part]] = true;
++		}
++		else {
++			combo.key = part === 'space' ? ' ' : part;
++		}
++	}
++	return combo.key ? combo : null;
++}
++
++/** Parses the setting text into [{ action, combo }]; unknown actions and unreadable keys are skipped. */
++export function parseHotkeys(text, presets = []) {
++	const bindings = [];
++	for (const line of String(text ?? '').split(/\r?\n/)) {
++		const match = line.match(/^\s*([^#=:\s][^=:]*?)\s*[=:]\s*(.+?)\s*$/);
++		if (!match) {
++			continue;
++		}
++		const action = normalizeHotkeyAction(match[1], presets);
++		const combo = parseCombo(match[2]);
++		if (action && combo) {
++			bindings.push({ action, combo });
++		}
++	}
++	return bindings;
++}
++
++/** Known action name (case-insensitive) or preset id -> canonical action; otherwise null. */
++export function normalizeHotkeyAction(name, presets = []) {
++	const lower = String(name).trim().toLowerCase();
++	const known = [...TOOL_HOTKEY_ACTIONS, ...MISC_HOTKEY_ACTIONS].find(a => a.toLowerCase() === lower);
++	if (known) {
++		return known;
++	}
++	const preset = presets.find(p => p.id.toLowerCase() === lower);
++	return preset ? `preset:${preset.id}` : null;
++}
++
++/** The action bound to a keydown event (key or physical key code, so Alt+1 also works where Alt changes the character). */
++export function matchHotkey(bindings, event) {
++	const key = String(event.key ?? '').toLowerCase();
++	const code = String(event.code ?? '').toLowerCase().replace(/^(key|digit|numpad)/, '');
++	const found = bindings.find(({ combo }) =>
++		combo.ctrl === !!event.ctrlKey && combo.alt === !!event.altKey
++		&& combo.shift === !!event.shiftKey && combo.meta === !!event.metaKey
++		&& (combo.key === key || combo.key === code));
++	return found ? found.action : null;
++}
++
++/** Hotkey action -> what the reader does: { tool } (toggle that tool) or { penAction } (see pen-actions.mjs). */
++export function hotkeyTarget(action, presets) {
++	if (action === 'draw') {
++		return { tool: 'ink' };
++	}
++	if (['note', 'image', 'text'].includes(action)) {
++		return { tool: action };
++	}
++	if (action.startsWith('preset:') && !presetById(presets, action.slice(7))) {
++		return null;
++	}
++	return { penAction: action };
++}
+diff --git a/src/common/keyboard-manager.js b/src/common/keyboard-manager.js
+index 1c4384b..d77f83d 100644
+--- a/src/common/keyboard-manager.js
++++ b/src/common/keyboard-manager.js
+@@ -8,6 +8,7 @@ import {
+ 	setCaretToEnd
+ } from './lib/utilities';
+ import { ANNOTATION_COLORS } from './defines';
++import { matchHotkey } from './hotkeys.mjs';
+ 
+ export class KeyboardManager {
+ 	constructor(options) {
+@@ -389,6 +390,14 @@ export class KeyboardManager {
+ 		}
+ 
+ 		if (!isTextBox(event.target) && !this._reader._state.contextMenu) {
++			// Lecture Pro: custom hotkeys from the settings (note, image, draw, presets, ...)
++			let customAction = matchHotkey(this._reader._hotkeys || [], event);
++			if (customAction) {
++				event.preventDefault();
++				event.stopPropagation();
++				this._reader.runHotkey(customAction);
++				return;
++			}
+ 			if (code === 'Alt-Digit1') {
+ 				this._reader.toggleTool('highlight');
+ 			}
+diff --git a/src/common/pen-actions.mjs b/src/common/pen-actions.mjs
+index b3cf970..90c13ce 100644
+--- a/src/common/pen-actions.mjs
++++ b/src/common/pen-actions.mjs
+@@ -1,8 +1,8 @@
+ // Programmable action for the pen's side button. Pure logic (test/common/pen-actions.test.mjs); reader.js executes the result.
+ 
+-import { presetById, presetForTool } from './presets.mjs';
++import { lastHeadingPreset, presetById, presetForTool } from './presets.mjs';
+ 
+-export const SIMPLE_PEN_ACTIONS = ['none', 'nextPreset', 'previousPreset', 'defaultPreset', 'eraser', 'pointer', 'penOnly'];
++export const SIMPLE_PEN_ACTIONS = ['none', 'nextPreset', 'previousPreset', 'defaultPreset', 'lastHeading', 'eraser', 'pointer', 'penOnly'];
+ 
+ /** 'preset:<id>' selects a specific preset. Unknown values become 'none'. */
+ export function normalizePenAction(action, presets) {
+@@ -23,7 +23,7 @@ const toolOf = (preset) => ({ type: preset.tool, color: preset.color });
+  * { type: 'tool', tool, remember } - switch to `tool`; `remember` = keep the current tool so that pressing again
+  * (eraser / pointer toggle) can go back to it.
+  */
+-export function resolvePenAction({ action, presets, defaultId, tool, previousTool }) {
++export function resolvePenAction({ action, presets, defaultId, tool, previousTool, lastHeadingId }) {
+ 	const current = presetForTool(presets, tool);
+ 	const fallback = presetById(presets, defaultId) ?? presets[0];
+ 	// Where a toggle goes back to: the remembered tool, else the default preset, else the plain pointer
+@@ -47,6 +47,12 @@ export function resolvePenAction({ action, presets, defaultId, tool, previousToo
+ 		case 'defaultPreset':
+ 			return fallback && current !== fallback ? { type: 'tool', tool: toolOf(fallback), remember: false } : null;
+ 
++		case 'lastHeading': {
++			// Jump back to the heading used last (H3 after "H3, fact, fact, ..."), so a new (sub)topic is one press away
++			const heading = lastHeadingPreset(presets, lastHeadingId);
++			return heading && current !== heading ? { type: 'tool', tool: toolOf(heading), remember: false } : null;
++		}
++
+ 		case 'eraser':
+ 		case 'pointer': {
+ 			// Toggle: first press switches to the tool, the next press returns to what was active before
+diff --git a/src/common/presets.mjs b/src/common/presets.mjs
+index 747a5fb..4e8b085 100644
+--- a/src/common/presets.mjs
++++ b/src/common/presets.mjs
+@@ -68,6 +68,15 @@ export function presetAfterAnnotation({ presets, defaultId = DEFAULT_PRESET_ID,
+ 	return null;
+ }
+ 
++/** Presets that mark a (sub)topic: the highlight presets (headings, title). */
++export const isHeadingPreset = (preset) => preset?.tool === 'highlight';
++
++/** The heading preset that was used last; before any was used, the first heading preset. */
++export function lastHeadingPreset(presets, lastId) {
++	const last = presetById(presets, lastId);
++	return isHeadingPreset(last) ? last : presets.find(isHeadingPreset);
++}
++
+ // ---------- position of the preset bar ----------
+ 
+ export const BAR_POSITIONS = ['bottom', 'top', 'left', 'right'];
+diff --git a/src/common/reader.js b/src/common/reader.js
+index 3f9e6df..baa673f 100644
+--- a/src/common/reader.js
++++ b/src/common/reader.js
+@@ -41,7 +41,8 @@ import {
+ import { createPositionMapper } from './sdt/create-position-mapper';
+ import { isSDTPosition } from './types';
+ import { normalizePenAction, resolvePenAction } from './pen-actions.mjs';
+-import { DEFAULT_PRESET_ID, normalizeBarPosition, normalizePresets, presetAfterAnnotation } from './presets.mjs';
++import { hotkeyTarget, parseHotkeys } from './hotkeys.mjs';
++import { DEFAULT_PRESET_ID, isHeadingPreset, normalizeBarPosition, normalizePresets, presetAfterAnnotation, presetForTool } from './presets.mjs';
+ import {
+ 	openStructuredDocumentTextPack,
+ 	SDT_PACK_VERSION,
+@@ -190,8 +191,9 @@ class Reader {
+ 			},
+ 			ink: {
+ 				type: 'ink',
+-				color: ANNOTATION_COLORS[3][1],
+-				size: 2
++				// Lecture Pro: the pencil of the Draw tool (color and thickness from the settings)
++				color: /^#[0-9a-f]{6}$/i.test(options.drawColor) ? options.drawColor : ANNOTATION_COLORS[3][1],
++				size: options.drawSize > 0 ? Number(options.drawSize) : 2
+ 			},
+ 			eraser: {
+ 				type: 'eraser',
+@@ -199,6 +201,10 @@ class Reader {
+ 			}
+ 		};
+ 
++		// Lecture Pro: custom hotkeys (see hotkeys.mjs); the heading used last (pen button "last heading")
++		this._hotkeys = parseHotkeys(options.hotkeys, normalizePresets(options.presets));
++		this._lastHeadingId = null;
++
+ 		let themes = [...DEFAULT_THEMES, ...(options.customThemes || [])];
+ 		themes = new Map(themes.map(theme => [theme.id, theme]));
+ 		let lightTheme = options.lightTheme && themes.get(options.lightTheme) || null;
+@@ -955,11 +961,20 @@ class Reader {
+ 			tool[key] = params[key];
+ 		}
+ 		this._updateState({ tool });
++		this._rememberHeading(tool);
+ 		if (!['pointer', 'hand'].includes(tool.type)) {
+ 			this.setSelectedAnnotations([]);
+ 		}
+ 	}
+ 
++	// Lecture Pro: remember the last heading preset (highlight) that was selected
++	_rememberHeading(tool) {
++		let preset = presetForTool(this._state.presets, tool);
++		if (isHeadingPreset(preset)) {
++			this._lastHeadingId = preset.id;
++		}
++	}
++
+ 	toggleTool(type) {
+ 		let tool = this._state.tool;
+ 		if (tool.type === type) {
+@@ -967,6 +982,7 @@ class Reader {
+ 		}
+ 		else {
+ 			this._updateState({ tool: this._tools[type] });
++			this._rememberHeading(this._tools[type]);
+ 		}
+ 		this.setSelectedAnnotations([]);
+ 	}
+@@ -993,12 +1009,28 @@ class Reader {
+ 
+ 	// Lecture Pro: the pen's side button runs the configured action (see pen-actions.mjs)
+ 	handlePenButton() {
++		this.runPenAction(this._state.penButtonAction);
++	}
++
++	// Lecture Pro: a custom hotkey (see hotkeys.mjs)
++	runHotkey(action) {
++		let target = hotkeyTarget(action, this._state.presets);
++		if (target?.tool) {
++			this.toggleTool(target.tool);
++		}
++		else if (target?.penAction) {
++			this.runPenAction(target.penAction);
++		}
++	}
++
++	runPenAction(action) {
+ 		const result = resolvePenAction({
+-			action: this._state.penButtonAction,
++			action,
+ 			presets: this._state.presets,
+ 			defaultId: this._state.defaultPresetId,
+ 			tool: this._state.tool,
+ 			previousTool: this._previousTool,
++			lastHeadingId: this._lastHeadingId,
+ 		});
+ 		if (!result) {
+ 			return;
+diff --git a/test/common/hotkeys.test.mjs b/test/common/hotkeys.test.mjs
+new file mode 100644
+index 0000000..634388e
+--- /dev/null
++++ b/test/common/hotkeys.test.mjs
+@@ -0,0 +1,54 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++
++import { hotkeyTarget, matchHotkey, parseCombo, parseHotkeys } from '../../src/common/hotkeys.mjs';
++import { normalizePenAction, resolvePenAction } from '../../src/common/pen-actions.mjs';
++import { DEFAULT_PRESETS, lastHeadingPreset } from '../../src/common/presets.mjs';
++
++const P = DEFAULT_PRESETS;
++const ev = (key, mods = {}, code = '') => ({ key, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
++
++test('parseCombo reads modifiers and key, case-insensitive, with + or -', () => {
++	assert.deepEqual(parseCombo('Ctrl+Shift+I'), { ctrl: true, alt: false, shift: true, meta: false, key: 'i' });
++	assert.deepEqual(parseCombo('alt-3'), { ctrl: false, alt: true, shift: false, meta: false, key: '3' });
++	assert.equal(parseCombo('N').key, 'n');
++	assert.equal(parseCombo('Ctrl+-').key, '-');
++	assert.equal(parseCombo(''), null);
++	assert.equal(parseCombo('Ctrl+'), null);
++});
++
++test('parseHotkeys: tools, presets, comments and junk', () => {
++	const text = '# my keys\nnote = N\nimage: Ctrl+I\nH3 = Alt+3\ndraw =\nunknown = X\nfact = \nlastHeading = Space\nbroken line';
++	assert.deepEqual(parseHotkeys(text, P).map(b => b.action), ['note', 'image', 'preset:h3', 'lastHeading']);
++	assert.deepEqual(parseHotkeys(undefined, P), []);
++});
++
++test('matchHotkey needs the exact modifiers and matches key or physical code', () => {
++	const b = parseHotkeys('note = n\nh3 = Alt+3\nimage = Ctrl+Shift+i', P);
++	assert.equal(matchHotkey(b, ev('n')), 'note');
++	assert.equal(matchHotkey(b, ev('N')), 'note');
++	assert.equal(matchHotkey(b, ev('n', { ctrlKey: true })), null);
++	assert.equal(matchHotkey(b, ev('£', { altKey: true }, 'Digit3')), 'preset:h3');
++	assert.equal(matchHotkey(b, ev('I', { ctrlKey: true, shiftKey: true }, 'KeyI')), 'image');
++	assert.equal(matchHotkey(b, ev('x')), null);
++});
++
++test('hotkeyTarget: tools toggle, everything else is a pen action', () => {
++	assert.deepEqual(hotkeyTarget('draw', P), { tool: 'ink' });
++	assert.deepEqual(hotkeyTarget('note', P), { tool: 'note' });
++	assert.deepEqual(hotkeyTarget('preset:h2', P), { penAction: 'preset:h2' });
++	assert.deepEqual(hotkeyTarget('eraser', P), { penAction: 'eraser' });
++	assert.equal(hotkeyTarget('preset:nope', P), null);
++});
++
++test('lastHeading: the heading used last, the first heading before any was used', () => {
++	assert.equal(lastHeadingPreset(P, null).id, 'h1');
++	assert.equal(lastHeadingPreset(P, 'h3').id, 'h3');
++	assert.equal(lastHeadingPreset(P, 'fact').id, 'h1'); // underline presets are not headings
++	assert.equal(normalizePenAction('lastHeading', P), 'lastHeading');
++	const run = (tool, lastHeadingId) => resolvePenAction({ action: 'lastHeading', presets: P, defaultId: 'fact', tool, lastHeadingId });
++	const fact = { type: 'underline', color: '#ffd400' };
++	assert.deepEqual(run(fact, 'h3'), { type: 'tool', tool: { type: 'highlight', color: '#5fb236' }, remember: false });
++	assert.deepEqual(run(fact, null), { type: 'tool', tool: { type: 'highlight', color: '#ffd400' }, remember: false });
++	assert.equal(run({ type: 'highlight', color: '#5fb236' }, 'h3'), null); // already there
++});
+-- 
+2.43.0
+

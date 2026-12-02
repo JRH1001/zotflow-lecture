@@ -1,0 +1,178 @@
+From cfca2152ced0afd1756e59c840cb7c28ec2c44e1 Mon Sep 17 00:00:00 2001
+From: ci <ci@example.invalid>
+Date: Wed, 2 Dec 2026 16:14:51 +0000
+Subject: [PATCH] Lecture Pro Edition: settings for draw pencil, custom hotkeys
+ and last-heading pen button action
+
+---
+ src/settings/sections/reader-section.ts | 43 +++++++++++++++++++++++++
+ src/settings/types.ts                   | 33 +++++++++++++++++++
+ src/types/zotero-reader.d.ts            |  3 ++
+ src/ui/reader/local-view.ts             |  3 ++
+ src/ui/reader/view.ts                   |  3 ++
+ 5 files changed, 85 insertions(+)
+
+diff --git a/src/settings/sections/reader-section.ts b/src/settings/sections/reader-section.ts
+index 1d605ca..b344525 100644
+--- a/src/settings/sections/reader-section.ts
++++ b/src/settings/sections/reader-section.ts
+@@ -11,6 +11,7 @@ const PEN_BUTTON_ACTIONS: Record<string, string> = {
+     nextPreset: "Next preset",
+     previousPreset: "Previous preset",
+     defaultPreset: "Back to Fact (default preset)",
++    lastHeading: "Last used heading (jump back to e.g. H3)",
+     eraser: "Toggle eraser",
+     pointer: "Toggle select (pointer) tool",
+     penOnly: "Toggle Pen only",
+@@ -96,6 +97,48 @@ export class ReaderSection {
+                             options: PEN_BUTTON_ACTIONS,
+                         },
+                     },
++                    {
++                        name: "Draw pencil: color",
++                        desc: "Lecture Pro Edition. Color of the pencil the Draw tool starts with. Requires restart Reader to apply.",
++                        control: {
++                            type: "dropdown",
++                            key: "readerDrawColor",
++                            options: {
++                                "#000000": "Black",
++                                "#ff6666": "Red",
++                                "#2ea8e5": "Blue",
++                                "#5fb236": "Green",
++                                "#ffd400": "Yellow",
++                                "#f19837": "Orange",
++                                "#a28ae5": "Purple",
++                                "#e56eee": "Magenta",
++                                "#aaaaaa": "Gray",
++                            },
++                        },
++                    },
++                    {
++                        name: "Draw pencil: thickness",
++                        desc: "Lecture Pro Edition. Line thickness of the pencil the Draw tool starts with. Requires restart Reader to apply.",
++                        control: {
++                            type: "dropdown",
++                            key: "readerDrawSize",
++                            options: {
++                                "1": "Fine",
++                                "2": "Medium",
++                                "4": "Thick",
++                                "7": "Extra thick",
++                            },
++                        },
++                    },
++                    {
++                        name: "Custom hotkeys",
++                        desc: "Lecture Pro Edition. One binding per line, \"<action> = <keys>\", e.g. \"note = N\", \"h3 = Alt+3\" or \"image = Ctrl+Shift+I\". Actions: note, image, draw, text, eraser, pointer, penOnly, lastHeading, defaultPreset, nextPreset, previousPreset, h1-h4, title, fact, bold, example, definition, question. Lines without keys are ignored. Works while the reader has focus and no text field is being edited. Requires restart Reader to apply.",
++                        control: {
++                            type: "textarea",
++                            key: "readerHotkeys",
++                            rows: 12,
++                        },
++                    },
+                     {
+                         name: "Return to the default preset after use",
+                         desc: "Lecture Pro Edition. After a heading, title, bold, example, definition or question annotation, and after a note, text or image annotation, the tool goes back to the default preset (fact: yellow underline). Requires restart Reader to apply.",
+diff --git a/src/settings/types.ts b/src/settings/types.ts
+index 280107b..7778b86 100644
+--- a/src/settings/types.ts
++++ b/src/settings/types.ts
+@@ -86,6 +86,11 @@ export interface ZotFlowSettings {
+     readerPresetBarPosition: "bottom" | "top" | "left" | "right";
+     /** Lecture Pro Edition: what the pen's side button does ("none", "nextPreset", "eraser", "preset:h1", ...). */
+     readerPenButtonAction: string;
++    /** Lecture Pro Edition: color (hex) and thickness of the pencil used by the Draw tool. */
++    readerDrawColor: string;
++    readerDrawSize: string;
++    /** Lecture Pro Edition: custom hotkeys, one "<action> = <keys>" per line. */
++    readerHotkeys: string;
+     /** Lecture Pro Edition: after a heading/bold/example/note/image annotation return to the default preset (fact). */
+     readerAutoReturnPreset: boolean;
+     epubFontFamily: string;
+@@ -124,6 +129,31 @@ export interface ZotFlowPluginData {
+ }
+ 
+ /** Default values for all `ZotFlowSettings` fields. */
++/** Template shown in the settings: fill in the keys after the "=" (e.g. "note = N", "h3 = Alt+3"). */
++export const DEFAULT_HOTKEYS = [
++    "note =",
++    "image =",
++    "draw =",
++    "text =",
++    "eraser =",
++    "pointer =",
++    "penOnly =",
++    "lastHeading =",
++    "defaultPreset =",
++    "nextPreset =",
++    "previousPreset =",
++    "h1 =",
++    "h2 =",
++    "h3 =",
++    "h4 =",
++    "title =",
++    "fact =",
++    "bold =",
++    "example =",
++    "definition =",
++    "question =",
++].join("\n");
++
+ export const DEFAULT_SETTINGS: ZotFlowSettings = {
+     zoteroapikey: "",
+     librariesConfig: {},
+@@ -172,6 +202,9 @@ export const DEFAULT_SETTINGS: ZotFlowSettings = {
+     readerPresetBarPosition: "bottom",
+     readerPenButtonAction: "none",
+     readerAutoReturnPreset: true,
++    readerDrawColor: "#000000",
++    readerDrawSize: "2",
++    readerHotkeys: DEFAULT_HOTKEYS,
+     epubFontFamily: "",
+     cslDefaultStyleId: "apa",
+     cslDefaultFormat: "markdown",
+diff --git a/src/types/zotero-reader.d.ts b/src/types/zotero-reader.d.ts
+index f41b06e..289445b 100644
+--- a/src/types/zotero-reader.d.ts
++++ b/src/types/zotero-reader.d.ts
+@@ -38,6 +38,9 @@ export interface CreateReaderOptions {
+     presetBarPosition?: "bottom" | "top" | "left" | "right";
+     penButtonAction?: string;
+     autoReturnPreset?: boolean;
++    drawColor?: string;
++    drawSize?: number;
++    hotkeys?: string;
+     defaultPresetId?: string;
+     presets?: {
+         id: string;
+diff --git a/src/ui/reader/local-view.ts b/src/ui/reader/local-view.ts
+index 7fffb9f..e3e6127 100644
+--- a/src/ui/reader/local-view.ts
++++ b/src/ui/reader/local-view.ts
+@@ -421,6 +421,9 @@ export class LocalReaderView extends ItemView {
+                     presetBarPosition: services.settings.readerPresetBarPosition,
+                     penButtonAction: services.settings.readerPenButtonAction,
+                     autoReturnPreset: services.settings.readerAutoReturnPreset,
++                    drawColor: services.settings.readerDrawColor,
++                    drawSize: Number(services.settings.readerDrawSize) || 2,
++                    hotkeys: services.settings.readerHotkeys,
+                     fontFamily: services.settings.epubFontFamily || undefined,
+                     ...themeOverrides,
+                 };
+diff --git a/src/ui/reader/view.ts b/src/ui/reader/view.ts
+index 67993d4..10a7655 100644
+--- a/src/ui/reader/view.ts
++++ b/src/ui/reader/view.ts
+@@ -542,6 +542,9 @@ export class ZoteroReaderView extends ItemView {
+                 presetBarPosition: services.settings.readerPresetBarPosition,
+                 penButtonAction: services.settings.readerPenButtonAction,
+                 autoReturnPreset: services.settings.readerAutoReturnPreset,
++                drawColor: services.settings.readerDrawColor,
++                drawSize: Number(services.settings.readerDrawSize) || 2,
++                hotkeys: services.settings.readerHotkeys,
+                 fontFamily: services.settings.epubFontFamily || undefined,
+                 ...themeOverrides,
+                 ...(isReadOnly ? { readOnly: true } : {}),
+-- 
+2.43.0
+

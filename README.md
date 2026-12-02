@@ -7,6 +7,9 @@ Ein Fork-Patchset für den **Zotero-Reader in Obsidian (ZotFlow 1.7.1)**, gebaut
 - **Automatisch zurück zu „Fakt“:** Nach einer Überschrift, einem Titel, Fett, Beispiel, Definition, Frage, einer Notiz, einem Bild oder Text springt das Werkzeug auf die gelbe Unterstreichung zurück. „Fakt“ selbst bleibt aktiv, Zeichnen ebenfalls.
 - **Position der Leiste:** unten, oben, links oder rechts (links/rechts als senkrechte Leiste, die bei Bedarf scrollt). Der Pfeil am Rand klappt sie ein.
 - **Programmierbare Stift-Seitentaste** (nur beim Lesen von PDFs): Ein Druck auf die Seitentaste des Stifts löst die gewählte Aktion aus – nächstes/vorheriges Preset, zurück zu „Fakt“, Radierer an/aus, Auswahl-Werkzeug an/aus, „Pen only“ an/aus oder ein bestimmtes Preset (Überschrift 1–4, Titel, Fakt, Fett, Beispiel, Definition, Frage). Ist eine Aktion gesetzt, wird das Kontextmenü des Browsers für diese Taste unterdrückt. Der Knopf „Pen only“ in der Leiste ist davon unabhängig.
+- **Seitentaste „Letzte Überschrift“:** Neue Aktion für die Seitentaste. Sie springt immer auf die zuletzt benutzte Überschrift (H1–H4/Titel), nicht auf die erste. Beispiel: H3 markiert, ein paar Fakten (Auto-Rückkehr zu „Fakt“), Seitentaste → wieder H3. Vor der ersten Überschrift gilt H1.
+- **Eigene Tastenkürzel:** Ein Textfeld in den Einstellungen, eine Zeile pro Belegung, z. B. `note = N`, `h3 = Alt+3`, `image = Ctrl+Shift+I`. Aktionen: note, image, draw, text, eraser, pointer, penOnly, lastHeading, defaultPreset, nextPreset, previousPreset, h1–h4, title, fact, bold, example, definition, question. Zeilen ohne Taste werden ignoriert; bei Tippen in einem Textfeld sind die Kürzel aus.
+- **Zeichenstift:** Farbe und Dicke des „Draw“-Werkzeugs sind einstellbar (Standard: schwarz, mittel).
 - Einstellungen unter **ZotFlow → Reader → Annotation Tools** (Schalter bzw. Auswahllisten, Neustart des Readers nötig).
 
 Alles andere ist der unveränderte ZotFlow 1.7.1. Die Edition ersetzt ZotFlow 1:1 (gleiche Plugin-ID `zotflow`): deine Bibliothek, Einstellungen und Synchronisation bleiben erhalten.
@@ -36,8 +39,8 @@ Alles andere ist der unveränderte ZotFlow 1.7.1. Die Edition ersetzt ZotFlow 1:
 - Pinned Versionen und Update-Vorgehen: `UPSTREAM.md`.
 ## Prüfstand (ehrlich)
 **Geprüft (in einer Linux-Sandbox, gegen die festgeschriebenen Original-Stände):**
-- Die komplette Patch-Serie (5 Reader-Patches, 2 ZotFlow-Patches) lässt sich per `git am` auf frische Checkouts von ZotFlow 1.7.1 und dem Reader-Stand `e6dfec2` anwenden, so wie es die GitHub-Action tut.
-- Die 21 neuen Tests (Stift-Logik, Seitentaste, Presets, Leistenposition, Auto-Rückkehr) und die 14 bestehenden Reader-Tests laufen (zwei weitere bestehende Tests brauchen Pakete, die in der Sandbox fehlen).
+- Die komplette Patch-Serie (6 Reader-Patches, 3 ZotFlow-Patches) lässt sich per `git am` auf frische Checkouts von ZotFlow 1.7.1 und dem Reader-Stand `e6dfec2` anwenden, so wie es die GitHub-Action tut.
+- Die 26 neuen Tests (Stift-Logik, Seitentaste, Presets, Leistenposition, Auto-Rückkehr) und die 14 bestehenden Reader-Tests laufen (zwei weitere bestehende Tests brauchen Pakete, die in der Sandbox fehlen).
 - Das Stylesheet kompiliert, PDF.js und der Reader-Webpack bauen durch und enthalten Leiste, Stift-Logik und Auto-Rückkehr. Einziger Fehler dort: ein Download von Zoteros Dokument-Worker aus Amazon S3, den die Sandbox-Netzwerksperre blockiert (in GitHub Actions ist das Netz offen).
 - Das ZotFlow-Plugin besteht `tsc` und esbuild mit den Änderungen.
 

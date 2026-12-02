@@ -45,7 +45,7 @@ jobs:
 
       - name: Test the new reader logic (pen input, presets, pen button actions)
         working-directory: zotflow/reader/reader
-        run: node --test test/common/pen-input.test.mjs test/common/presets.test.mjs test/common/pen-actions.test.mjs
+        run: node --test test/common/pen-input.test.mjs test/common/presets.test.mjs test/common/pen-actions.test.mjs test/common/hotkeys.test.mjs
 
       - name: Build (same steps as upstream's release build)
         working-directory: zotflow
