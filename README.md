@@ -1,60 +1,91 @@
 # ZotFlow – Lecture Pro Edition
 
-Ein Fork-Patchset für den **Zotero-Reader in Obsidian (ZotFlow 1.7.1)**, gebaut für Tablet und Stift:
+A fork patch set for the **Zotero reader in Obsidian (ZotFlow 1.7.1)**, built for tablet and stylus.
 
-- **Stift markiert, Finger scrollt.** Ist ein Markieren-, Unterstreichen- oder Zeichen-Werkzeug aktiv, zeichnet nur der Stift. Der Finger scrollt und zoomt weiter, ein aufliegender Handballen wird ignoriert (solange der Stift aufliegt und 0,7 s danach). Ein Fingertipp wählt eine Annotation aus.
-- **Preset-Leiste** (schwebend am unteren Rand, einklappbar, große Tippflächen): Überschrift 1–4 und Titel (Markierungen), Fakt, Fett, Beispiel, Definition, offene Frage (Unterstreichungen), dazu Notiz, Bild, Zeichnen und der Schalter „Pen only“. Die Belegung entspricht dem Lecture-Pro-Plugin (gelb/rot/grün/blau/violett/orange).
-- **Automatisch zurück zu „Fakt“:** Nach einer Überschrift, einem Titel, Fett, Beispiel, Definition, Frage, einer Notiz, einem Bild oder Text springt das Werkzeug auf die gelbe Unterstreichung zurück. „Fakt“ selbst bleibt aktiv, Zeichnen ebenfalls.
-- **Position der Leiste:** unten, oben, links oder rechts (links/rechts als senkrechte Leiste, die bei Bedarf scrollt). Der Pfeil am Rand klappt sie ein.
-- **Programmierbare Stift-Seitentaste** (nur beim Lesen von PDFs): Ein Druck auf die Seitentaste des Stifts löst die gewählte Aktion aus – nächstes/vorheriges Preset, zurück zu „Fakt“, Radierer an/aus, Auswahl-Werkzeug an/aus, „Pen only“ an/aus oder ein bestimmtes Preset (Überschrift 1–4, Titel, Fakt, Fett, Beispiel, Definition, Frage). Ist eine Aktion gesetzt, wird das Kontextmenü des Browsers für diese Taste unterdrückt. Der Knopf „Pen only“ in der Leiste ist davon unabhängig.
-- **Seitentaste „Letzte Überschrift“:** Neue Aktion für die Seitentaste. Sie springt immer auf die zuletzt benutzte Überschrift (H1–H4/Titel), nicht auf die erste. Beispiel: H3 markiert, ein paar Fakten (Auto-Rückkehr zu „Fakt“), Seitentaste → wieder H3. Vor der ersten Überschrift gilt H1.
-- **Eigene Tastenkürzel:** Ein Textfeld in den Einstellungen, eine Zeile pro Belegung, z. B. `note = N`, `h3 = Alt+3`, `image = Ctrl+Shift+I`. Aktionen: note, image, draw, text, eraser, pointer, penOnly, lastHeading, defaultPreset, nextPreset, previousPreset, h1–h4, title, fact, bold, example, definition, question. Zeilen ohne Taste werden ignoriert; bei Tippen in einem Textfeld sind die Kürzel aus.
-- **Zeichenstift:** Farbe und Dicke des „Draw“-Werkzeugs sind einstellbar (Standard: schwarz, mittel).
-- Einstellungen unter **ZotFlow → Reader → Annotation Tools** (Schalter bzw. Auswahllisten, Neustart des Readers nötig).
+## Features
 
-Alles andere ist der unveränderte ZotFlow 1.7.1. Die Edition ersetzt ZotFlow 1:1 (gleiche Plugin-ID `zotflow`): deine Bibliothek, Einstellungen und Synchronisation bleiben erhalten.
+### Pen and finger
+- **Pen marks, finger scrolls.** While a highlight, underline or draw tool is active, only the pen draws. The finger keeps scrolling and zooming, and a resting palm is ignored (while the pen is down and for 0.7 s afterwards). A finger tap selects an annotation.
+- **"Pen only" switch.** Turn it off and the finger marks again, as in the original reader. Default (on/off at start) is a setting.
 
-## So bekommst du das Plugin (ohne Programmieren)
+### Preset bar
+- **One-tap presets** in a floating, collapsible bar with large tap targets: Heading 1–4 and Title (highlights), Fact, Bold, Example, Definition and Open question (underlines), plus Note, Image, Draw and the "Pen only" switch. The color assignment matches the Lecture Pro plugin (yellow/red/green/blue/purple/orange).
+- **Automatic return to "Fact":** After a heading, title, bold, example, definition, question, note, image or text annotation, the tool switches back to the yellow underline. "Fact" itself stays active, and so does Draw.
+- **Bar position:** bottom, top, left or right (left/right as a vertical bar that scrolls if needed). The arrow at the edge collapses it.
 
-**1. Repository anlegen (einmalig, am PC im Browser)**
-1. Auf github.com anmelden → **New repository** → Name z. B. `zotflow-lecture-pro` → **Public** → *Create repository*.
-2. **Add file → Upload files**: die Ordner `patches` und die Dateien `README.md`, `UPSTREAM.md`, `LICENSE` hineinziehen → *Commit changes*.
-3. Der Ordner `.github` wird beim Hochladen oft übersprungen. Dann: **Add file → Create new file**, als Namen `.github/workflows/build.yml` eintippen (die Schrägstriche legen die Ordner an), den Inhalt der mitgelieferten Datei `workflow-build.yml` einfügen → *Commit changes*.
+### Pen side button (PDF reading only)
+Pressing the stylus side button triggers the chosen action. When an action is set, the browser context menu for that button is suppressed. The "Pen only" button in the bar is independent of this.
+- Next / previous preset
+- Back to "Fact"
+- **Last used heading:** jumps to the heading preset (H1–H4/Title) you used last, not the first one. Example: mark an H3, mark a few facts (auto-return to "Fact"), press the side button → back on H3, ready for the next (sub)topic. Before any heading has been used, it selects H1.
+- Eraser on/off, select tool on/off, "Pen only" on/off
+- A specific preset (Heading 1–4, Title, Fact, Bold, Example, Definition, Question)
 
-**2. Bauen lassen (GitHub macht das kostenlos in etwa 10–20 Minuten)**
-1. Im Repository **Releases → Create a new release**, bei *Tag* eintippen `1.7.1-lp.1` → *Create new tag* → **Publish release**.
-2. Unter **Actions** siehst du den Lauf „Build ZotFlow (Lecture Pro Edition)“. Ist er grün, hängen `main.js`, `manifest.json` und `styles.css` am Release.
-3. Wird er rot: den Lauf öffnen, auf den roten Schritt klicken und mir die letzten Zeilen schicken.
+### Custom hotkeys
+One text field in the settings, one binding per line:
 
-**3. Aufs Tablet (am einfachsten mit BRAT)**
-1. In Obsidian das Community-Plugin **BRAT** installieren und aktivieren.
-2. BRAT → **Add beta plugin** → `DEIN-GITHUB-NAME/zotflow-lecture-pro` einfügen → *Add plugin*.
-3. Obsidian neu starten, ZotFlow-Reader öffnen. Unten erscheint die Preset-Leiste; Einstellungen unter ZotFlow → Reader → Annotation Tools.
+```
+note = N
+h3 = Alt+3
+image = Ctrl+Shift+I
+```
 
-(Alternativ `main.js`, `manifest.json`, `styles.css` aus dem Release in `<Vault>/.obsidian/plugins/zotflow/` kopieren und Obsidian neu starten.)
+- Actions: `note`, `image`, `draw`, `text`, `eraser`, `pointer`, `penOnly`, `lastHeading`, `defaultPreset`, `nextPreset`, `previousPreset`, `h1`–`h4`, `title`, `fact`, `bold`, `example`, `definition`, `question`.
+- Lines without a key are ignored. Hotkeys are disabled while you type in a text field and only work while the reader has focus.
+- Tool hotkeys (`note`, `image`, `draw`, `text`) toggle the tool, like Zotero's own Alt+digit shortcuts.
 
-## Hinweise
-- Du solltest in den ZotFlow-Einstellungen **keine automatischen Updates** für dieses Plugin zulassen, sonst überschreibt Obsidian die Edition mit dem Original.
-- Lizenz: AGPL-3.0 wie ZotFlow und der Zotero-Reader (siehe `LICENSE`). Die Patches stehen als Quelltext unter `patches/`.
-- Pinned Versionen und Update-Vorgehen: `UPSTREAM.md`.
-## Prüfstand (ehrlich)
-**Geprüft (in einer Linux-Sandbox, gegen die festgeschriebenen Original-Stände):**
-- Die komplette Patch-Serie (6 Reader-Patches, 3 ZotFlow-Patches) lässt sich per `git am` auf frische Checkouts von ZotFlow 1.7.1 und dem Reader-Stand `e6dfec2` anwenden, so wie es die GitHub-Action tut.
-- Die 26 neuen Tests (Stift-Logik, Seitentaste, Presets, Leistenposition, Auto-Rückkehr) und die 14 bestehenden Reader-Tests laufen (zwei weitere bestehende Tests brauchen Pakete, die in der Sandbox fehlen).
-- Das Stylesheet kompiliert, PDF.js und der Reader-Webpack bauen durch und enthalten Leiste, Stift-Logik und Auto-Rückkehr. Einziger Fehler dort: ein Download von Zoteros Dokument-Worker aus Amazon S3, den die Sandbox-Netzwerksperre blockiert (in GitHub Actions ist das Netz offen).
-- Das ZotFlow-Plugin besteht `tsc` und esbuild mit den Änderungen.
+### Drawing
+- **Draw pencil:** The color and thickness the Draw tool starts with are configurable (default: black, medium).
 
-**Nicht geprüft:**
-- Der gesamte Ablauf in Obsidian und **das Verhalten mit echtem Stift und Finger auf einem Tablet**. Android-WebView, Stift-Hardware und Handballen-Erkennung verhalten sich geräteabhängig. Dafür ist die Testliste unten da.
-- Die Optik der Leiste (Größe, Überdeckung des Textes) an allen vier Positionen auf deinem Bildschirm.
-- Ob dein Stift die Seitentaste an Chromium meldet. Bei der Seitentaste ist die Erkennung bewusst doppelt ausgelegt (Taste beim Schweben und beim Berühren des Displays), aber auch das kenne ich nur aus der Spezifikation, nicht von deinem Gerät.
+### Settings
+Everything is under **ZotFlow → Reader → Annotation Tools** (toggles, dropdowns and the hotkeys text field). Restart the reader to apply changes.
 
-## Testliste für das Tablet (5 Minuten)
-1. PDF öffnen, in der Leiste **F** (Fakt) tippen, mit dem Stift Text überstreichen → es entsteht eine gelbe Unterstreichung.
-2. Mit dem **Finger** auf der Seite wischen → die Seite scrollt, es entsteht keine Markierung. Mit zwei Fingern zoomen.
-3. Handballen beim Schreiben auflegen → die Seite darf nicht wegrutschen.
-4. **H1** tippen, Text markieren → gelbe Markierung, danach ist wieder **F** aktiv.
-5. **Note** tippen, auf die Seite tippen → Notiz, danach wieder **F**.
-6. Schalter **Pen only** ausschalten → der Finger markiert wieder wie im Original.
-7. **Leistenposition** in den ZotFlow-Einstellungen auf *Left* stellen, Reader neu starten → die Leiste steht senkrecht am linken Rand und überdeckt keine Bedienelemente.
-8. **Seitentaste:** Aktion „Next preset“ einstellen, Reader neu starten, die Seitentaste drücken (Stift in der Luft oder auf dem Display) → das aktive Preset in der Leiste wechselt, ohne dass ein Kontextmenü erscheint. Passiert nichts, meldet dein Stift die Taste vermutlich nicht an die Webansicht (manche Stifte belegen sie systemweit, z. B. für Screenshots) – dann sag mir bitte, welchen Stift du genau hast.
+Everything else is unchanged ZotFlow 1.7.1. The edition replaces ZotFlow 1:1 (same plugin ID `zotflow`): your library, settings and sync stay intact.
+
+## How to get the plugin (no programming needed)
+
+**1. Create the repository (once, on a PC in the browser)**
+1. Sign in to github.com → **New repository** → name it e.g. `zotflow-lecture-pro` → **Public** → *Create repository*.
+2. **Add file → Upload files**: drag in the `patches` folder and the files `README.md`, `UPSTREAM.md` and `LICENSE` → *Commit changes*.
+3. The `.github` folder is often skipped by the upload. In that case: **Add file → Create new file**, type `.github/workflows/build.yml` as the name (the slashes create the folders), paste the contents of the included file `workflow-build.yml` → *Commit changes*.
+
+**2. Let GitHub build it (free, about 10–20 minutes)**
+1. In the repository: **Releases → Create a new release**, enter `1.7.1-lp.1` as the *tag* → *Create new tag* → **Publish release**. (For a later update, use a new tag such as `1.7.1-lp.2`.)
+2. Under **Actions** you will see the run "Build ZotFlow (Lecture Pro Edition)". When it is green, `main.js`, `manifest.json` and `styles.css` are attached to the release.
+3. If it turns red: open the run, click the red step and send me the last lines.
+
+**3. Get it onto the tablet (easiest with BRAT)**
+1. In Obsidian, install and enable the community plugin **BRAT**.
+2. BRAT → **Add beta plugin** → paste `YOUR-GITHUB-NAME/zotflow-lecture-pro` → *Add plugin*.
+3. Restart Obsidian and open the ZotFlow reader. The preset bar appears at the bottom; settings are under ZotFlow → Reader → Annotation Tools.
+
+(Alternatively, copy `main.js`, `manifest.json` and `styles.css` from the release into `<Vault>/.obsidian/plugins/zotflow/` and restart Obsidian.)
+
+## Notes
+- Do **not** allow automatic updates for this plugin in the ZotFlow settings, otherwise Obsidian will overwrite the edition with the original.
+- License: AGPL-3.0, like ZotFlow and the Zotero reader (see `LICENSE`). The patches are available as source under `patches/`.
+- Pinned versions and the update procedure: `UPSTREAM.md`.
+
+## Test status (honest)
+**Verified (in a Linux sandbox, against the pinned original versions):**
+- The complete patch series (6 reader patches, 3 ZotFlow patches) applies with `git am` to fresh checkouts of ZotFlow 1.7.1 and reader commit `e6dfec2`, exactly as the GitHub Action does it.
+- The 26 new tests (pen logic, side button, presets, bar position, auto-return, hotkeys, last heading) and the 14 existing reader tests pass (two further existing tests need packages that are missing in the sandbox).
+- The stylesheet compiles, and PDF.js and the reader webpack build through and contain the bar, pen logic and auto-return. The only error there: a download of Zotero's document worker from Amazon S3, which the sandbox network block stops (the network is open in GitHub Actions).
+- The ZotFlow plugin passes `tsc` and esbuild with the changes.
+
+**Not verified:**
+- The whole flow inside Obsidian and **the behavior with a real pen and finger on a tablet**. Android WebView, stylus hardware and palm detection vary by device. That is what the checklist below is for.
+- The look of the bar (size, overlap with the text) at all four positions on your screen.
+- Whether your stylus reports the side button to Chromium. Detection is deliberately designed twice (button while hovering and while touching the display), but that is known only from the specification, not from your device.
+
+## Tablet test checklist (5 minutes)
+1. Open a PDF, tap **F** (Fact) in the bar, swipe the pen over text → a yellow underline is created.
+2. Swipe with a **finger** on the page → the page scrolls and no annotation is created. Zoom with two fingers.
+3. Rest your palm while writing → the page must not drift away.
+4. Tap **H1**, mark text → yellow highlight, afterwards **F** is active again.
+5. Tap **Note**, tap the page → a note is created, afterwards **F** is active again.
+6. Switch **Pen only** off → the finger marks again as in the original.
+7. Set **bar position** to *Left* in the ZotFlow settings, restart the reader → the bar stands vertically at the left edge and does not cover any controls.
+8. **Side button:** set the action to "Next preset", restart the reader, press the side button (pen in the air or on the display) → the active preset in the bar changes without a context menu. If nothing happens, your stylus probably does not report the button to the web view (some stylus models bind it system-wide, e.g. for screenshots) – then please tell me which stylus you have.
+9. **Last heading:** set the side button action to "Last used heading", tap **H3**, mark text, mark a fact, press the side button → **H3** is active again.
+10. **Hotkeys:** enter `note = N` in the hotkeys field, restart the reader, click into the page and press **N** → the Note tool is active (press again to switch it off).
