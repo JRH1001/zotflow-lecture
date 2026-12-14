@@ -1,7 +1,7 @@
 # ZotFlow – Lecture Pro Edition
 
 A fork patch set for the **Zotero reader in Obsidian (ZotFlow 1.7.1)**, built for tablet and stylus.
-
+![[plugin.jpeg]](plugin.jpeg)
 ## Features
 
 ### Pen and finger
