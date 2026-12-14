@@ -56,7 +56,7 @@ Everything else is unchanged ZotFlow 1.7.1. The edition replaces ZotFlow 1:1 (sa
 
 **3. Get it onto the tablet (easiest with BRAT)**
 1. In Obsidian, install and enable the community plugin **BRAT**.
-2. BRAT → **Add beta plugin** → paste `YOUR-GITHUB-NAME/zotflow-lecture-pro` → *Add plugin*.
+2. BRAT → **Add beta plugin** → paste Github-Repo-Link → *Add plugin*.
 3. Restart Obsidian and open the ZotFlow reader. The preset bar appears at the bottom; settings are under ZotFlow → Reader → Annotation Tools.
 
 (Alternatively, copy `main.js`, `manifest.json` and `styles.css` from the release into `<Vault>/.obsidian/plugins/zotflow/` and restart Obsidian.)
