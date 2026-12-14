@@ -43,18 +43,6 @@ Everything is under **ZotFlow → Reader → Annotation Tools** (toggles, dropdo
 Everything else is unchanged ZotFlow 1.7.1. The edition replaces ZotFlow 1:1 (same plugin ID `zotflow`): your library, settings and sync stay intact.
 
 ## How to get the plugin (no programming needed)
-
-**1. Create the repository (once, on a PC in the browser)**
-1. Sign in to github.com → **New repository** → name it e.g. `zotflow-lecture-pro` → **Public** → *Create repository*.
-2. **Add file → Upload files**: drag in the `patches` folder and the files `README.md`, `UPSTREAM.md` and `LICENSE` → *Commit changes*.
-3. The `.github` folder is often skipped by the upload. In that case: **Add file → Create new file**, type `.github/workflows/build.yml` as the name (the slashes create the folders), paste the contents of the included file `workflow-build.yml` → *Commit changes*.
-
-**2. Let GitHub build it (free, about 10–20 minutes)**
-1. In the repository: **Releases → Create a new release**, enter `1.7.1-lp.1` as the *tag* → *Create new tag* → **Publish release**. (For a later update, use a new tag such as `1.7.1-lp.2`.)
-2. Under **Actions** you will see the run "Build ZotFlow (Lecture Pro Edition)". When it is green, `main.js`, `manifest.json` and `styles.css` are attached to the release.
-3. If it turns red: open the run, click the red step and send me the last lines.
-
-**3. Get it onto the tablet (easiest with BRAT)**
 1. In Obsidian, install and enable the community plugin **BRAT**.
 2. BRAT → **Add beta plugin** → paste Github-Repo-Link → *Add plugin*.
 3. Restart Obsidian and open the ZotFlow reader. The preset bar appears at the bottom; settings are under ZotFlow → Reader → Annotation Tools.
