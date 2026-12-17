@@ -43,15 +43,19 @@ jobs:
           git -C zotflow am "$GITHUB_WORKSPACE"/patches/zotflow/*.patch
           git -C zotflow/reader/reader am "$GITHUB_WORKSPACE"/patches/reader/*.patch
 
-      - name: Test the new reader logic (pen input, presets, pen button actions)
+      - name: Test the reader logic (pen input, presets, pen button, hotkeys, energy fixes)
         working-directory: zotflow/reader/reader
-        run: node --test test/common/pen-input.test.mjs test/common/presets.test.mjs test/common/pen-actions.test.mjs test/common/hotkeys.test.mjs
+        run: node --test test/common/*.test.mjs
 
       - name: Build (same steps as upstream's release build)
         working-directory: zotflow
         run: |
           npm ci
           npm run build:ci
+
+      - name: Test the tab-visibility observer (host side)
+        working-directory: zotflow
+        run: npx vitest run tests/unit/host-visibility.test.ts
 
       - name: Package
         run: |

@@ -1,0 +1,317 @@
+From 61449ae59227d65b837ca106b63067247025652f Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Wed, 16 Dec 2026 07:47:37 +0000
+Subject: [PATCH] perf: tell the reader when its tab is hidden
+
+---
+ src/types/zotero-reader.d.ts       |   2 +
+ src/ui/reader/bridge.ts            |  25 ++++++
+ src/ui/reader/host-visibility.ts   |  77 ++++++++++++++++
+ tests/unit/host-visibility.test.ts | 137 +++++++++++++++++++++++++++++
+ 4 files changed, 241 insertions(+)
+ create mode 100644 src/ui/reader/host-visibility.ts
+ create mode 100644 tests/unit/host-visibility.test.ts
+
+diff --git a/src/types/zotero-reader.d.ts b/src/types/zotero-reader.d.ts
+index 289445b..a4bf3bb 100644
+--- a/src/types/zotero-reader.d.ts
++++ b/src/types/zotero-reader.d.ts
+@@ -158,6 +158,8 @@ export type ReaderSDTPackResult =
+ export type ChildAPI = {
+     initReader: (opts: CreateReaderOptions) => Promise<boolean>;
+     setColorScheme: (colorScheme: ColorScheme) => Promise<boolean>;
++    /** Lecture Pro: optional so a reader build without it keeps working. */
++    setHostVisible?: (visible: boolean) => void;
+     addAnnotation: (annotation: AnnotationJSON) => Promise<boolean>;
+     refreshAnnotations: (annotations: AnnotationJSON[]) => Promise<boolean>;
+     navigate: (navigationInfo: ReaderNavigation) => Promise<boolean>;
+diff --git a/src/ui/reader/bridge.ts b/src/ui/reader/bridge.ts
+index 6fb4bdb..0bf6291 100644
+--- a/src/ui/reader/bridge.ts
++++ b/src/ui/reader/bridge.ts
+@@ -1,3 +1,4 @@
++import { HostVisibilityObserver } from "./host-visibility";
+ import type {
+     ChildAPI,
+     ParentAPI,
+@@ -59,6 +60,7 @@ type BridgeChildWindow = Window & {
+ export class IframeReaderBridge {
+     private iframe: HTMLIFrameElement | null = null;
+     private child?: ChildAPI; // Direct reference to Child API (replaces RemoteProxy<ChildAPI>)
++    private visibility?: HostVisibilityObserver; // tells the reader when its tab is hidden (memory)
+     private _state: BridgeState = "idle";
+     private afterBridgeReadyQueue: Array<() => Promise<void>> = [];
+     private afterReaderReadyQueue: Array<() => Promise<void>> = [];
+@@ -595,6 +597,7 @@ export class IframeReaderBridge {
+                                 throw new Error("Bridge token mismatch");
+                             this.child = childAPI;
+                             this._state = "bridge-ready";
++                            this.trackVisibility();
+ 
+                             // Drain after bridge ready queued calls
+                             const tasks = [...this.afterBridgeReadyQueue];
+@@ -781,6 +784,26 @@ export class IframeReaderBridge {
+         });
+     }
+ 
++    /**
++     * Forwards tab visibility to the reader so it can release rendered pages while hidden. Optional on the child
++     * (a reader build without it keeps working), and a failing call must never break the bridge.
++     */
++    private trackVisibility(): void {
++        this.visibility?.stop();
++        this.visibility = new HostVisibilityObserver(this.container, (visible) => {
++            try {
++                this.child?.setHostVisible?.(visible);
++            } catch (e) {
++                services.logService.debug(
++                    "setHostVisible failed",
++                    "IframeReaderBridge",
++                    e,
++                );
++            }
++        });
++        this.visibility.start();
++    }
++
+     private disconnect(): Promise<void> {
+         if (this.disconnectPromise) return this.disconnectPromise;
+ 
+@@ -795,6 +818,8 @@ export class IframeReaderBridge {
+             }
+ 
+             this._state = "disposing";
++            this.visibility?.stop();
++            this.visibility = undefined;
+             ++this.connectGeneration;
+             this.packInstallModal?.close();
+             this.packInstallModal = undefined;
+diff --git a/src/ui/reader/host-visibility.ts b/src/ui/reader/host-visibility.ts
+new file mode 100644
+index 0000000..04d13e7
+--- /dev/null
++++ b/src/ui/reader/host-visibility.ts
+@@ -0,0 +1,77 @@
++/**
++ * Reports whether the element holding the reader is actually shown.
++ *
++ * The reader lives in an iframe, and `document.hidden` inside it only follows the whole window: a reader in a
++ * background Obsidian tab is merely `display: none`, which the iframe cannot see. The reader can release rendered
++ * pages when hidden, but only if the host tells it. An IntersectionObserver on the container covers every way a
++ * leaf can be hidden (inactive tab, collapsed sidebar, mobile drawer closed) and costs nothing while idle.
++ *
++ * Showing is reported immediately. Hiding is delayed by `hideDelayMs`, so quickly flipping between two tabs does not
++ * discard and re-render the pages every time.
++ */
++/** The parts of a window this class uses; typed narrowly so it works for the main window and pop-out windows alike. */
++interface ObserverWindow {
++    IntersectionObserver?: typeof IntersectionObserver;
++    setTimeout(handler: () => void, timeout: number): number;
++    clearTimeout(id: number): void;
++}
++
++export class HostVisibilityObserver {
++    private observer: IntersectionObserver | null = null;
++    private hideTimer: number | null = null;
++    private current = true;
++    private readonly win: ObserverWindow;
++
++    constructor(
++        private readonly el: HTMLElement,
++        private readonly onChange: (visible: boolean) => void,
++        private readonly hideDelayMs = 3000,
++    ) {
++        // Pop-out windows have their own realm: observe with that window's IntersectionObserver.
++        this.win = el.ownerDocument.defaultView ?? window;
++    }
++
++    get visible(): boolean {
++        return this.current;
++    }
++
++    start(): void {
++        const Observer = this.win.IntersectionObserver;
++        if (this.observer || typeof Observer !== "function") return; // no support: the reader simply stays active
++        this.observer = new Observer((entries) => {
++            const last = entries[entries.length - 1];
++            if (last) this.handle(last.isIntersecting);
++        });
++        this.observer.observe(this.el);
++    }
++
++    stop(): void {
++        this.observer?.disconnect();
++        this.observer = null;
++        this.clearTimer();
++    }
++
++    private clearTimer(): void {
++        if (this.hideTimer !== null) {
++            this.win.clearTimeout(this.hideTimer);
++            this.hideTimer = null;
++        }
++    }
++
++    private handle(visible: boolean): void {
++        if (visible) {
++            this.clearTimer();
++            if (!this.current) {
++                this.current = true;
++                this.onChange(true);
++            }
++            return;
++        }
++        if (!this.current || this.hideTimer !== null) return;
++        this.hideTimer = this.win.setTimeout(() => {
++            this.hideTimer = null;
++            this.current = false;
++            this.onChange(false);
++        }, this.hideDelayMs);
++    }
++}
+diff --git a/tests/unit/host-visibility.test.ts b/tests/unit/host-visibility.test.ts
+new file mode 100644
+index 0000000..889a4d8
+--- /dev/null
++++ b/tests/unit/host-visibility.test.ts
+@@ -0,0 +1,137 @@
++import { describe, it, expect } from "vitest";
++import { HostVisibilityObserver } from "../../src/ui/reader/host-visibility";
++
++function makeEnv(withIO = true) {
++    const timers = new Map<number, { fn: () => void; ms: number }>();
++    let nextId = 1;
++    const ios: FakeIO[] = [];
++    class FakeIO {
++        disconnected = false;
++        observed: unknown[] = [];
++        constructor(public cb: (e: { isIntersecting: boolean }[]) => void) {
++            ios.push(this);
++        }
++        observe(el: unknown) {
++            this.observed.push(el);
++        }
++        disconnect() {
++            this.disconnected = true;
++        }
++        emit(isIntersecting: boolean) {
++            this.cb([{ isIntersecting }]);
++        }
++    }
++    const win: Record<string, unknown> = {
++        setTimeout: (fn: () => void, ms: number) => {
++            const id = nextId++;
++            timers.set(id, { fn, ms });
++            return id;
++        },
++        clearTimeout: (id: number) => timers.delete(id),
++    };
++    if (withIO) win.IntersectionObserver = FakeIO;
++    const el = { ownerDocument: { defaultView: win } } as unknown as HTMLElement;
++    const calls: boolean[] = [];
++    const obs = new HostVisibilityObserver(el, (v) => calls.push(v), 3000);
++    return {
++        obs, calls, ios, timers, el,
++        fireTimers: () => {
++            const pending = [...timers.values()];
++            timers.clear();
++            pending.forEach((t) => t.fn());
++        },
++    };
++}
++
++type Env = ReturnType<typeof makeEnv>;
++
++function io(e: Env) {
++    const first = e.ios[0];
++    if (!first) throw new Error("no IntersectionObserver was created");
++    return first;
++}
++
++function firstTimer(e: Env) {
++    const first = [...e.timers.values()][0];
++    if (!first) throw new Error("no timer is pending");
++    return first;
++}
++
++describe("HostVisibilityObserver", () => {
++    it("observes the container with the container's own window (pop-out safe)", () => {
++        const e = makeEnv();
++        e.obs.start();
++        expect(e.ios).toHaveLength(1);
++        expect(io(e).observed).toEqual([e.el]);
++    });
++
++    it("starts visible and reports nothing for an initial visible callback", () => {
++        const e = makeEnv();
++        e.obs.start();
++        io(e).emit(true);
++        expect(e.obs.visible).toBe(true);
++        expect(e.calls).toEqual([]);
++        expect(e.timers.size).toBe(0);
++    });
++
++    it("delays hiding, then reports it once", () => {
++        const e = makeEnv();
++        e.obs.start();
++        io(e).emit(false);
++        io(e).emit(false);
++        expect(e.calls).toEqual([]);
++        expect(e.timers.size).toBe(1); // coalesced: exactly one pending timer
++        expect(firstTimer(e).ms).toBe(3000);
++        e.fireTimers();
++        expect(e.calls).toEqual([false]);
++        expect(e.obs.visible).toBe(false);
++        io(e).emit(false);
++        expect(e.timers.size).toBe(0);
++    });
++
++    it("cancels a pending hide when the tab is shown again quickly", () => {
++        const e = makeEnv();
++        e.obs.start();
++        io(e).emit(false);
++        io(e).emit(true);
++        expect(e.timers.size).toBe(0);
++        e.fireTimers();
++        expect(e.calls).toEqual([]);
++        expect(e.obs.visible).toBe(true);
++    });
++
++    it("reports showing immediately after a completed hide", () => {
++        const e = makeEnv();
++        e.obs.start();
++        io(e).emit(false);
++        e.fireTimers();
++        io(e).emit(true);
++        expect(e.calls).toEqual([false, true]);
++        expect(e.obs.visible).toBe(true);
++    });
++
++    it("stop() disconnects and drops a pending hide", () => {
++        const e = makeEnv();
++        e.obs.start();
++        io(e).emit(false);
++        e.obs.stop();
++        expect(io(e).disconnected).toBe(true);
++        expect(e.timers.size).toBe(0);
++        e.fireTimers();
++        expect(e.calls).toEqual([]);
++    });
++
++    it("start() is idempotent", () => {
++        const e = makeEnv();
++        e.obs.start();
++        e.obs.start();
++        expect(e.ios).toHaveLength(1);
++    });
++
++    it("without IntersectionObserver support the reader simply stays active", () => {
++        const e = makeEnv(false);
++        expect(() => e.obs.start()).not.toThrow();
++        expect(e.obs.visible).toBe(true);
++        expect(e.calls).toEqual([]);
++    });
++});
+-- 
+2.43.0
+

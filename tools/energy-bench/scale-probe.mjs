@@ -1,0 +1,26 @@
+import { launch, openReader, sleep, READER_OPTS } from './lib.mjs';
+import { cdp, traced } from './measure.mjs';
+const variant = process.argv[2] || 'optimized';
+const N = Number(process.argv[3] || 0);
+const { server, browser } = await launch();
+const page = await browser.newPage(); const client = await cdp(page);
+await client.send('Performance.enable');
+const mk = (i) => { const pts = []; for (let k = 0; k < 80; k++) pts.push(60 + i * 3 + k * 4, 100 + i * 18 + Math.sin(k / 6) * 10); return { id: 'ann' + String(i).padStart(5, '0'), type: 'ink', color: '#ff6666', pageLabel: '1', sortIndex: `00000|${String(i).padStart(6, '0')}|00000`, position: { pageIndex: 0, width: 2, paths: [pts] }, tags: [], dateCreated: '2026-01-01T00:00:00Z', dateModified: '2026-01-01T00:00:00Z', authorName: 'bench', readOnly: false, comment: '' }; };
+await openReader(page, variant, { ...READER_OPTS, annotations: Array.from({ length: N }, (_, i) => mk(i)) });
+await sleep(2500);
+await page.evaluate(() => window.H.win()._reader.setTool({ type: 'ink' })); await sleep(500);
+const send = (type, x, y, buttons) => client.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, pointerType: 'pen', pressure: 0.5, clickCount: type === 'mouseReleased' ? 1 : 0 });
+await send('mouseMoved', 300, 300, 0); await send('mousePressed', 300, 300, 1);
+await client.send('Profiler.enable'); await client.send('Profiler.setSamplingInterval', { interval: 200 }); await client.send('Profiler.start');
+const r = await traced(page, client, `stroke 150 samples, ${N} annotations on page`, async () => { for (let i = 1; i <= 150; i++) { await send('mouseMoved', 300 + i * 1.5, 320 + Math.sin(i / 20) * 60, 1); await sleep(4); } });
+const { profile } = await client.send('Profiler.stop');
+await send('mouseReleased', 520, 320, 0);
+const dt = profile.timeDeltas; const self = new Map(); const byId = new Map(profile.nodes.map(n => [n.id, n]));
+profile.samples.forEach((id, i) => { self.set(id, (self.get(id) || 0) + (dt[i] || 0)); });
+const agg = {}; let total = 0;
+for (const [id, us] of self) { const cf = byId.get(id).callFrame; const k = `${cf.functionName || '(anon)'}@${String(cf.url).slice(-14)}:${cf.lineNumber}:${cf.columnNumber}`; agg[k] = (agg[k] || 0) + us; total += us; }
+console.log(`N=${N} busyMs=${r.busyMs} layouts=${r.layouts} styles=${r.recalcStyles} layoutMs=${r.layoutMs} styleMs=${r.styleMs} scriptMs=${r.scriptMs} samplesTotalMs=${(total / 1000).toFixed(0)}`);
+console.log(Object.entries(agg).sort((a, b) => b[1] - a[1]).slice(0, 9).map(([k, v]) => `${(v / 1000).toFixed(0)}ms ${k}`).join('\n'));
+const info = await page.evaluate(() => { const d = window.H.win().document.querySelector('iframe').contentDocument; return { paths: d.querySelectorAll('.annotationOverlay path').length, anns: window.H.win()._reader._state.annotations.length }; });
+console.log(JSON.stringify(info));
+await browser.close(); server.close();

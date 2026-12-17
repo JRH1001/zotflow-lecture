@@ -37,6 +37,9 @@ image = Ctrl+Shift+I
 ### Drawing
 - **Draw pencil:** The color and thickness the Draw tool starts with are configurable (default: black, medium).
 
+### Energy use
+The reader does almost nothing while idle: no timers, no animation frames, and a reader in a background tab releases its rendered pages after a few seconds. Drawing touches only the strokes that changed. Details, measurements and limits: `docs/PERFORMANCE.md`. The optional measuring tools are in `tools/energy-bench` (not part of the plugin).
+
 ### Settings
 Everything is under **ZotFlow → Reader → Annotation Tools** (toggles, dropdowns and the hotkeys text field). Restart the reader to apply changes.
 

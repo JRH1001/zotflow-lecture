@@ -1,0 +1,1287 @@
+From f3f425be484f8ecc2710fed03de350d4a273ae21 Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Wed, 16 Dec 2026 07:47:29 +0000
+Subject: [PATCH] perf: remove idle wake-ups, release hidden-tab memory,
+ cheaper overlay updates
+
+---
+ src/common/active-element-tracker.mjs       |  60 +++++++
+ src/common/components/preset-bar.js         |   5 +-
+ src/common/focus-manager.js                 |  92 ++++++++---
+ src/common/host-visibility.mjs              |  13 ++
+ src/common/presets.mjs                      |  14 ++
+ src/common/reader.js                        |  24 ++-
+ src/index.obsidian.js                       |   4 +
+ src/index.obsidian.reader.js                |   5 +
+ src/pdf/lib/auto-scroll.js                  |  96 ------------
+ src/pdf/lib/auto-scroll.mjs                 | 132 ++++++++++++++++
+ src/pdf/lib/overlay-diff.mjs                | 112 +++++++++++++
+ src/pdf/page.js                             |  43 ++---
+ src/pdf/pdf-view.js                         |   3 +-
+ test/common/active-element-tracker.test.mjs |  82 ++++++++++
+ test/common/auto-scroll.test.mjs            | 165 ++++++++++++++++++++
+ test/common/host-visibility.test.mjs        |  13 ++
+ test/common/overlay-diff.test.mjs           | 124 +++++++++++++++
+ test/common/preset-bar-props.test.mjs       |  17 ++
+ 18 files changed, 859 insertions(+), 145 deletions(-)
+ create mode 100644 src/common/active-element-tracker.mjs
+ create mode 100644 src/common/host-visibility.mjs
+ delete mode 100644 src/pdf/lib/auto-scroll.js
+ create mode 100644 src/pdf/lib/auto-scroll.mjs
+ create mode 100644 src/pdf/lib/overlay-diff.mjs
+ create mode 100644 test/common/active-element-tracker.test.mjs
+ create mode 100644 test/common/auto-scroll.test.mjs
+ create mode 100644 test/common/host-visibility.test.mjs
+ create mode 100644 test/common/overlay-diff.test.mjs
+ create mode 100644 test/common/preset-bar-props.test.mjs
+
+diff --git a/src/common/active-element-tracker.mjs b/src/common/active-element-tracker.mjs
+new file mode 100644
+index 0000000..6dad818
+--- /dev/null
++++ b/src/common/active-element-tracker.mjs
+@@ -0,0 +1,60 @@
++// Remembers the last element that held keyboard focus, so focus can be restored after a context menu closes.
++//
++// Upstream sampled document.activeElement from a setInterval(100ms) that ran for as long as the reader existed:
++// 10 timer wake-ups per second, per open reader, even when nothing was happening. Focus can only move through
++// focus events (focusin on elements of this document; window focus/blur when it moves into a child iframe), so the
++// same result is obtained by sampling when one of those fires.
++
++const OVERLAY_SELECTOR = '.context-menu-overlay';
++
++export class ActiveElementTracker {
++	/**
++	 * @param {object} options
++	 * @param {Window} options.win
++	 * @param {Document} options.doc
++	 * @param {() => boolean} [options.shouldSkip] - when true, sampling is suppressed (upstream's _preventFocus)
++	 */
++	constructor({ win, doc, shouldSkip = () => false }) {
++		this._win = win;
++		this._doc = doc;
++		this._shouldSkip = shouldSkip;
++		this._started = false;
++		this._onFocusChange = () => this.sample();
++		this.last = null;
++	}
++
++	start() {
++		if (this._started) {
++			return;
++		}
++		this._started = true;
++		this._win.addEventListener('focusin', this._onFocusChange, true);
++		this._win.addEventListener('focus', this._onFocusChange);
++		this._win.addEventListener('blur', this._onFocusChange);
++		this.sample();
++	}
++
++	stop() {
++		if (!this._started) {
++			return;
++		}
++		this._started = false;
++		this._win.removeEventListener('focusin', this._onFocusChange, true);
++		this._win.removeEventListener('focus', this._onFocusChange);
++		this._win.removeEventListener('blur', this._onFocusChange);
++		this.last = null;
++	}
++
++	/** Same rule as the former interval body. Returns true if `last` was updated. */
++	sample() {
++		const active = this._doc.activeElement;
++		if (this._shouldSkip()
++			|| !active
++			|| active === this._doc.body
++			|| active.closest?.(OVERLAY_SELECTOR)) {
++			return false;
++		}
++		this.last = active;
++		return true;
++	}
++}
+diff --git a/src/common/components/preset-bar.js b/src/common/components/preset-bar.js
+index f984f8b..bd75d11 100644
+--- a/src/common/components/preset-bar.js
++++ b/src/common/components/preset-bar.js
+@@ -1,6 +1,6 @@
+ import React, { Fragment, useState } from 'react';
+ import cx from 'classnames';
+-import { presetForTool } from '../presets.mjs';
++import { presetBarPropsEqual, presetForTool } from '../presets.mjs';
+ 
+ // Arrow that points to the screen edge the bar sits at (open) / away from it (closed)
+ const COLLAPSE_GLYPHS = {
+@@ -76,4 +76,5 @@ function PresetBar({ tool, presets, readOnly, penExclusive, position = 'bottom',
+ 	);
+ }
+ 
+-export default PresetBar;
++// Lecture Pro (energy): skip re-rendering the bar when unrelated reader state changes (e.g. every scroll frame)
++export default React.memo(PresetBar, presetBarPropsEqual);
+diff --git a/src/common/focus-manager.js b/src/common/focus-manager.js
+index 5311bfa..8cd6b39 100644
+--- a/src/common/focus-manager.js
++++ b/src/common/focus-manager.js
+@@ -1,5 +1,6 @@
+ import { getKeyCombination, isFirefox, pressedNextKey, pressedPreviousKey } from './lib/utilities';
+ import { ObsidianBridge } from '../obsidian-adapter';
++import { ActiveElementTracker } from './active-element-tracker.mjs';
+ 
+ export class FocusManager {
+ 	constructor(options) {
+@@ -8,25 +9,59 @@ export class FocusManager {
+ 		// Methods to move focus to elements outside of the reader
+ 		this._onToolbarShiftTab = options.onToolbarShiftTab;
+ 		this._onIframeTab = options.onIframeTab;
+-		window.addEventListener('focusin', this._handleFocus.bind(this));
+-		window.addEventListener('pointerdown', this._handlePointerDown.bind(this));
+-		window.addEventListener('keydown', this._handleKeyDown.bind(this), true);
+-		window.addEventListener('copy', this._handleCopy.bind(this), true);
+-
+-		// Some browsers (Chrome) trigger focus event when focusing an iframe and some not (Firefox),
+-		// therefore just use an interval because document.activeElement is always correct
+-		setInterval(() => {
+-			if (!this._preventFocus && document.activeElement !== document.body && !document.activeElement.closest('.context-menu-overlay')) {
+-				this._lastActiveElement = document.activeElement;
+-				this._preventFocus = false;
+-			}
+-		}, 100);
++		// Bound once so destroy() can remove exactly what was added
++		this._onFocusIn = this._handleFocus.bind(this);
++		this._onPointerDown = this._handlePointerDown.bind(this);
++		this._onKeyDown = this._handleKeyDown.bind(this);
++		this._onCopy = this._handleCopy.bind(this);
++		window.addEventListener('focusin', this._onFocusIn);
++		window.addEventListener('pointerdown', this._onPointerDown);
++		window.addEventListener('keydown', this._onKeyDown, true);
++		window.addEventListener('copy', this._onCopy, true);
++
++		// Lecture Pro (energy): upstream polled document.activeElement every 100 ms for the whole lifetime of the
++		// reader. The tracker samples on focus events instead (focusin, and window focus/blur for focus moving into
++		// an iframe), which yields the same element without any idle wake-ups.
++		this._tracker = new ActiveElementTracker({
++			win: window,
++			doc: document,
++			shouldSkip: () => !!this._preventFocus
++		});
++		this._tracker.start();
+ 
++		this._firefoxListeners = null;
+ 		if (isFirefox) {
+ 			this._initFirefoxActivePseudoClassFix();
+ 		}
+ 	}
+ 
++	// Kept as accessors so existing code (and the context menu workaround below) can keep using the field
++	get _lastActiveElement() {
++		return this._tracker?.last ?? null;
++	}
++
++	set _lastActiveElement(element) {
++		if (this._tracker) {
++			this._tracker.last = element;
++		}
++	}
++
++	destroy() {
++		window.removeEventListener('focusin', this._onFocusIn);
++		window.removeEventListener('pointerdown', this._onPointerDown);
++		window.removeEventListener('keydown', this._onKeyDown, true);
++		window.removeEventListener('copy', this._onCopy, true);
++		this._tracker?.stop();
++		this._tracker = null;
++		if (this._firefoxListeners) {
++			for (let [type, listener] of this._firefoxListeners) {
++				window.removeEventListener(type, listener);
++			}
++			this._firefoxListeners = null;
++		}
++		this._reader = null;
++	}
++
+ 	restoreFocus() {
+ 		let selectedAnnotationIDs = this._reader._state.selectedAnnotationIDs.slice();
+ 		this._lastActiveElement?.focus();
+@@ -42,20 +77,25 @@ export class FocusManager {
+ 
+ 	_initFirefoxActivePseudoClassFix() {
+ 		// Work around :active pseudo class being prevented by event.preventDefault() on Firefox.
+-		window.addEventListener('pointerdown', (event) => {
+-			let button = event.target.closest('button');
+-			if (button) {
+-				button.classList.add('active-pseudo-class-fix');
+-			}
+-		});
+-		window.addEventListener('pointerup', () => {
+-			document.querySelectorAll('button.active-pseudo-class-fix').forEach(x => x.classList.remove('active-pseudo-class-fix'));
+-		});
+-		window.addEventListener('pointerout', (event) => {
+-			if (event.buttons === 0) {
++		this._firefoxListeners = [
++			['pointerdown', (event) => {
++				let button = event.target.closest('button');
++				if (button) {
++					button.classList.add('active-pseudo-class-fix');
++				}
++			}],
++			['pointerup', () => {
+ 				document.querySelectorAll('button.active-pseudo-class-fix').forEach(x => x.classList.remove('active-pseudo-class-fix'));
+-			}
+-		});
++			}],
++			['pointerout', (event) => {
++				if (event.buttons === 0) {
++					document.querySelectorAll('button.active-pseudo-class-fix').forEach(x => x.classList.remove('active-pseudo-class-fix'));
++				}
++			}],
++		];
++		for (let [type, listener] of this._firefoxListeners) {
++			window.addEventListener(type, listener);
++		}
+ 	}
+ 
+ 	_closeFindPopupIfEmpty() {
+diff --git a/src/common/host-visibility.mjs b/src/common/host-visibility.mjs
+new file mode 100644
+index 0000000..545f03d
+--- /dev/null
++++ b/src/common/host-visibility.mjs
+@@ -0,0 +1,13 @@
++// Decides whether the reader should release memory (trim / suspend).
++//
++// document.hidden only follows the whole window: in Obsidian a reader in a background tab is merely display:none,
++// so the iframe never sees it. The host reports that separately (hostHidden). Read-aloud keeps running audio in a
++// background tab, so a host-hidden reader that is reading aloud is treated as visible - the browser exempts such
++// tabs from visibility-based throttling for the same reason.
++
++export function isEffectivelyHidden({ documentHidden, hostHidden, readAloudActive }) {
++	if (documentHidden) {
++		return true;
++	}
++	return !!hostHidden && !readAloudActive;
++}
+diff --git a/src/common/presets.mjs b/src/common/presets.mjs
+index 4e8b085..81585a3 100644
+--- a/src/common/presets.mjs
++++ b/src/common/presets.mjs
+@@ -44,6 +44,20 @@ export function normalizePresets(input) {
+ 
+ export const presetById = (presets, id) => presets.find((p) => p.id === id);
+ 
++/**
++ * React.memo comparator for the preset bar. The reader re-renders its whole UI on every state update (scrolling alone
++ * updates view stats once per frame), but the bar only depends on the tool's type and color, the presets, read-only,
++ * pen-only and its position. The two callbacks are re-bound by the reader on every render yet always point at the same
++ * reader instance, so their identity is deliberately ignored.
++ */
++export function presetBarPropsEqual(prev, next) {
++	return prev.presets === next.presets
++		&& prev.readOnly === next.readOnly
++		&& prev.penExclusive === next.penExclusive
++		&& prev.position === next.position
++		&& (prev.tool === next.tool || (prev.tool?.type === next.tool?.type && prev.tool?.color === next.tool?.color));
++}
++
+ /** The preset the given tool currently corresponds to (same tool type and color), if any. */
+ export const presetForTool = (presets, tool) => presets.find((p) => p.tool === tool?.type && sameColor(p.color, tool.color));
+ 
+diff --git a/src/common/reader.js b/src/common/reader.js
+index baa673f..ac9c6e2 100644
+--- a/src/common/reader.js
++++ b/src/common/reader.js
+@@ -17,6 +17,7 @@ import {
+ 	createViewContextMenu
+ } from './context-menu';
+ import { initPDFPrintService } from '../pdf/pdf-print-service';
++import { isEffectivelyHidden } from './host-visibility.mjs';
+ import { ANNOTATION_COLORS, DEBOUNCE_STATE_CHANGE, DEBOUNCE_STATS_CHANGE, DEFAULT_THEMES, SUSPEND_WHEN_HIDDEN_AFTER } from './defines';
+ import { FocusManager } from './focus-manager';
+ import { KeyboardManager } from './keyboard-manager';
+@@ -148,6 +149,8 @@ class Reader {
+ 		this._lastViewPrimary = true;
+ 		this._suspended = false;
+ 		this._suspendTimeout = null;
++		// Lecture Pro (energy): visibility reported by the embedding plugin (see setHostVisible)
++		this._hostHidden = false;
+ 
+ 		this.initializedPromise = new Promise(resolve => this._resolveInitializedPromise = resolve);
+ 
+@@ -585,10 +588,26 @@ class Reader {
+ 		}
+ 	}
+ 
++	// Lecture Pro (energy): called by the host plugin when the tab/leaf holding this reader is shown or hidden.
++	// document.hidden does not change for a background tab inside Obsidian, so without this a reader in a background
++	// tab kept all of its rendered pages in memory.
++	setHostVisible(visible) {
++		let hidden = !visible;
++		if (hidden === this._hostHidden) {
++			return;
++		}
++		this._hostHidden = hidden;
++		this._handleVisibilityChange();
++	}
++
+ 	_handleVisibilityChange() {
+ 		clearTimeout(this._suspendTimeout);
+ 		this._suspendTimeout = null;
+-		if (document.hidden) {
++		if (isEffectivelyHidden({
++			documentHidden: document.hidden,
++			hostHidden: this._hostHidden,
++			readAloudActive: !!this._readAloudManager?.active
++		})) {
+ 			// Trim right away — the visible pages stay rendered, so switching
+ 			// back to the tab remains instant — and release everything if the
+ 			// reader stays hidden
+@@ -612,6 +631,9 @@ class Reader {
+ 				console.warn('Failed to flush annotations while closing the reader', e);
+ 			}
+ 
++			clearTimeout(this._suspendTimeout);
++			this._suspendTimeout = null;
++			this._focusManager?.destroy();
+ 			this._readAloudManager?.destroy();
+ 			this._reactRoot?.unmount();
+ 			this._reactRoot = null;
+diff --git a/src/index.obsidian.js b/src/index.obsidian.js
+index 6660126..3307c7a 100644
+--- a/src/index.obsidian.js
++++ b/src/index.obsidian.js
+@@ -53,6 +53,10 @@ import { initializeEditorMathJax } from "./obsidian-mathjax.js";
+ 				readerAdapter.applyColorSchemeForAll(colorScheme);
+ 				return true;
+ 			},
++			// Lecture Pro (energy): the host reports whether the tab holding this reader is visible
++			setHostVisible(visible) {
++				readerAdapter.setHostVisible(visible);
++			},
+ 			async addAnnotation(annotation) {
+ 				readerAdapter.addAnnotation(annotation);
+ 				return true;
+diff --git a/src/index.obsidian.reader.js b/src/index.obsidian.reader.js
+index 3088574..07bfcbb 100644
+--- a/src/index.obsidian.reader.js
++++ b/src/index.obsidian.reader.js
+@@ -245,6 +245,11 @@ export default class ZoteroReaderAdapter {
+ 		this.applyPageBackgroundColor(this.reader?._secondaryView?._iframeWindow.document);
+ 	}
+ 
++	// Lecture Pro (energy): forwards the host's tab visibility to the reader (see Reader.setHostVisible)
++	setHostVisible(visible) {
++		this.reader?.setHostVisible?.(visible);
++	}
++
+ 	applyColorScheme(colorScheme, document) {
+ 		if (!document) return;
+ 
+diff --git a/src/pdf/lib/auto-scroll.js b/src/pdf/lib/auto-scroll.js
+deleted file mode 100644
+index ba31825..0000000
+--- a/src/pdf/lib/auto-scroll.js
++++ /dev/null
+@@ -1,96 +0,0 @@
+-
+-const MAX_VELOCITY = 500;
+-const SENSITIVITY = 3;
+-const MARGIN = 25;
+-
+-export class AutoScroll {
+-	constructor({ container }) {
+-		this._enabled = true;
+-		this._container = container;
+-		this._scrollVector = [0, 0];
+-		let previousTimeStamp;
+-		let deltaX = 0;
+-		let deltaY = 0;
+-		let scroll = (timestamp) => {
+-			if (previousTimeStamp) {
+-				let deltaTime = timestamp - previousTimeStamp;
+-				// scrollLeft
+-				if (this._scrollVector[0] !== 0) {
+-					deltaY += deltaTime / 1000 * this._scrollVector[0];
+-					let y = Math.floor(deltaY);
+-					deltaY -= y;
+-					container.scrollLeft += y;
+-				}
+-				// scrollTop
+-				if (this._scrollVector[1] !== 0) {
+-					deltaX += deltaTime / 1000 * this._scrollVector[1];
+-					let x = Math.floor(deltaX);
+-					deltaX -= x;
+-					container.scrollTop += x;
+-				}
+-			}
+-			previousTimeStamp = timestamp;
+-			container.ownerDocument.defaultView.requestAnimationFrame(scroll);
+-		};
+-		container.ownerDocument.defaultView.requestAnimationFrame(scroll);
+-
+-
+-		container.ownerDocument.defaultView.addEventListener('mousemove', this._handleMouseMove.bind(this));
+-		container.ownerDocument.defaultView.addEventListener('mouseup', () => this.disable.bind(this));
+-
+-	}
+-
+-	_handleMouseMove(event) {
+-		if (event.buttons !== 1) {
+-			this.disable();
+-			return;
+-		}
+-		if (!this._enabled) {
+-			return;
+-		}
+-		let rect = this._container.getBoundingClientRect();
+-		rect = [rect.left, rect.top, rect.right, rect.bottom];
+-		rect = [
+-			rect[0] + MARGIN,
+-			rect[1] + MARGIN,
+-			rect[2] - MARGIN,
+-			rect[3] - MARGIN
+-		];
+-
+-		let p = [event.clientX, event.clientY];
+-
+-		// Get absolute distance to rect
+-		var dx = Math.max(rect[0] - p[0], 0, p[0] - rect[2]);
+-		var dy = Math.max(rect[1] - p[1], 0, p[1] - rect[3]);
+-
+-		dx *= SENSITIVITY;
+-		dy *= SENSITIVITY;
+-
+-		if (dx > MAX_VELOCITY) {
+-			dx = MAX_VELOCITY;
+-		}
+-
+-		if (dy > MAX_VELOCITY) {
+-			dy = MAX_VELOCITY;
+-		}
+-
+-		// Return direction sign
+-		if (p[0] < rect[0]) {
+-			dx *= -1;
+-		}
+-		if (p[1] < rect[1]) {
+-			dy *= -1;
+-		}
+-
+-		this._scrollVector = [dx, dy];
+-	}
+-
+-	enable() {
+-		this._enabled = true;
+-	}
+-
+-	disable() {
+-		this._enabled = false;
+-		this._scrollVector = [0, 0];
+-	}
+-}
+diff --git a/src/pdf/lib/auto-scroll.mjs b/src/pdf/lib/auto-scroll.mjs
+new file mode 100644
+index 0000000..18f30a0
+--- /dev/null
++++ b/src/pdf/lib/auto-scroll.mjs
+@@ -0,0 +1,132 @@
++// Scrolls the container while a mouse drag (e.g. selecting text) is held near its edge.
++//
++// Upstream started a requestAnimationFrame loop in the constructor that re-armed itself every frame for as long as
++// the view existed, i.e. one wake-up per display refresh (60-120 per second) even when nothing was scrolling. A frame
++// is only needed while the scroll vector is non-zero, so the loop now starts when a drag reaches the edge zone and
++// stops by itself as soon as the vector returns to zero. Scroll speed and math are unchanged.
++
++const MAX_VELOCITY = 500;
++const SENSITIVITY = 3;
++const MARGIN = 25;
++
++export class AutoScroll {
++	constructor({ container }) {
++		this._enabled = true;
++		this._container = container;
++		this._win = container.ownerDocument.defaultView;
++		this._scrollVector = [0, 0];
++		this._frame = 0; // pending animation frame id, 0 = idle (no frame requested)
++		this._previousTimeStamp = 0;
++		this._fracX = 0; // sub-pixel remainder for scrollLeft
++		this._fracY = 0; // sub-pixel remainder for scrollTop
++		// Inset bounds of the container, measured once per drag instead of on every mouse move
++		this._bounds = null;
++
++		this._tick = (timestamp) => this._scroll(timestamp);
++		this._onMouseMove = (event) => this._handleMouseMove(event);
++		this._onMouseUp = () => {
++			this._bounds = null;
++		};
++		this._win.addEventListener('mousemove', this._onMouseMove);
++		this._win.addEventListener('mouseup', this._onMouseUp);
++	}
++
++	_scroll(timestamp) {
++		this._frame = 0;
++		let vector = this._scrollVector;
++		if (vector[0] === 0 && vector[1] === 0) {
++			// Nothing to do: stop requesting frames. The next edge drag restarts the loop
++			this._previousTimeStamp = 0;
++			return;
++		}
++		if (this._previousTimeStamp) {
++			let deltaTime = timestamp - this._previousTimeStamp;
++			if (vector[0] !== 0) {
++				this._fracX += deltaTime / 1000 * vector[0];
++				let step = Math.floor(this._fracX);
++				this._fracX -= step;
++				this._container.scrollLeft += step;
++			}
++			if (vector[1] !== 0) {
++				this._fracY += deltaTime / 1000 * vector[1];
++				let step = Math.floor(this._fracY);
++				this._fracY -= step;
++				this._container.scrollTop += step;
++			}
++		}
++		this._previousTimeStamp = timestamp;
++		this._frame = this._win.requestAnimationFrame(this._tick);
++	}
++
++	_handleMouseMove(event) {
++		if (event.buttons !== 1) {
++			this.disable();
++			return;
++		}
++		if (!this._enabled) {
++			return;
++		}
++		let bounds = this._bounds;
++		if (!bounds) {
++			let rect = this._container.getBoundingClientRect();
++			bounds = this._bounds = [
++				rect.left + MARGIN,
++				rect.top + MARGIN,
++				rect.right - MARGIN,
++				rect.bottom - MARGIN
++			];
++		}
++
++		let x = event.clientX;
++		let y = event.clientY;
++
++		// Get absolute distance to rect
++		let dx = Math.max(bounds[0] - x, 0, x - bounds[2]) * SENSITIVITY;
++		let dy = Math.max(bounds[1] - y, 0, y - bounds[3]) * SENSITIVITY;
++
++		if (dx > MAX_VELOCITY) {
++			dx = MAX_VELOCITY;
++		}
++		if (dy > MAX_VELOCITY) {
++			dy = MAX_VELOCITY;
++		}
++
++		// Return direction sign
++		if (x < bounds[0]) {
++			dx *= -1;
++		}
++		if (y < bounds[1]) {
++			dy *= -1;
++		}
++
++		this._scrollVector[0] = dx;
++		this._scrollVector[1] = dy;
++		if ((dx !== 0 || dy !== 0) && !this._frame) {
++			this._frame = this._win.requestAnimationFrame(this._tick);
++		}
++	}
++
++	enable() {
++		this._enabled = true;
++	}
++
++	disable() {
++		this._enabled = false;
++		this._scrollVector[0] = 0;
++		this._scrollVector[1] = 0;
++		this._bounds = null;
++		if (this._frame) {
++			this._win.cancelAnimationFrame(this._frame);
++			this._frame = 0;
++		}
++		this._previousTimeStamp = 0;
++	}
++
++	destroy() {
++		this.disable();
++		this._win?.removeEventListener('mousemove', this._onMouseMove);
++		this._win?.removeEventListener('mouseup', this._onMouseUp);
++		this._win = null;
++		this._container = null;
++	}
++}
+diff --git a/src/pdf/lib/overlay-diff.mjs b/src/pdf/lib/overlay-diff.mjs
+new file mode 100644
+index 0000000..1d8565d
+--- /dev/null
++++ b/src/pdf/lib/overlay-diff.mjs
+@@ -0,0 +1,112 @@
++// Applies a page's overlay display list to the DOM, touching only what changed.
++//
++// Upstream rebuilt every overlay element (replaceChildren) whenever anything in the display list changed. While
++// drawing, the list changes on every pointer move, so each sample re-created every stroke on the page: script time,
++// style recalculation and layout all grew with the number of annotations on the page, and the layout reads in the
++// pointer handlers then forced that work to happen immediately.
++//
++// Consecutive vector items live in one <svg> (see Page._applyDisplayList) and rect items are separate <div>s. This
++// keeps exactly that structure and DOM order, but reuses every node whose item is unchanged (compared by its JSON
++// signature) and only replaces, appends or removes the rest. The result is identical to a full rebuild.
++
++function groupItems(items, sigs) {
++	let groups = [];
++	let vector = null;
++	for (let i = 0; i < items.length; i++) {
++		let item = items[i];
++		if (item.kind === 'rect') {
++			groups.push({ rect: true, item, sig: sigs[i], node: null });
++			vector = null;
++		}
++		else {
++			if (!vector) {
++				vector = { rect: false, items: [], sigs: [], node: null, nodes: null };
++				groups.push(vector);
++			}
++			vector.items.push(item);
++			vector.sigs.push(sigs[i]);
++		}
++	}
++	return groups;
++}
++
++function buildGroup(group, create) {
++	if (group.rect) {
++		return group.node = create.rect(group.item);
++	}
++	let svg = group.node = create.svg();
++	group.nodes = group.items.map((item) => {
++		let node = create.vector(item);
++		svg.append(node);
++		return node;
++	});
++	return svg;
++}
++
++/**
++ * @param {object} options
++ * @param {Element} options.overlay - container element (display: contents)
++ * @param {object|null} options.prev - state returned by the previous call for this overlay
++ * @param {string} options.ctx - anything besides the items that affects element geometry (viewport size/scale)
++ * @param {object[]} options.items - display list
++ * @param {string[]} options.sigs - JSON signature per item (same length as items)
++ * @param {{rect: Function, svg: Function, vector: Function}} options.create - element factories
++ * @returns {object} state to pass as `prev` next time
++ */
++export function reconcileOverlay({ overlay, prev, ctx, items, sigs, create }) {
++	let groups = groupItems(items, sigs);
++	let reuse = prev && prev.overlay === overlay && prev.ctx === ctx ? prev.groups : null;
++
++	if (!reuse) {
++		overlay.replaceChildren(...groups.map(group => buildGroup(group, create)));
++		return { overlay, ctx, groups };
++	}
++
++	for (let i = 0; i < groups.length; i++) {
++		let group = groups[i];
++		let old = reuse[i];
++		if (!old) {
++			overlay.append(buildGroup(group, create));
++			continue;
++		}
++		if (old.rect !== group.rect) {
++			old.node.replaceWith(buildGroup(group, create));
++			continue;
++		}
++		if (group.rect) {
++			if (old.sig === group.sig) {
++				group.node = old.node;
++			}
++			else {
++				group.node = create.rect(group.item);
++				old.node.replaceWith(group.node);
++			}
++			continue;
++		}
++		// Vector group: keep the <svg>, diff its children
++		group.node = old.node;
++		group.nodes = new Array(group.items.length);
++		for (let j = 0; j < group.items.length; j++) {
++			let oldNode = old.nodes[j];
++			if (oldNode && old.sigs[j] === group.sigs[j]) {
++				group.nodes[j] = oldNode;
++				continue;
++			}
++			let node = create.vector(group.items[j]);
++			if (oldNode) {
++				oldNode.replaceWith(node);
++			}
++			else {
++				group.node.append(node);
++			}
++			group.nodes[j] = node;
++		}
++		for (let j = group.items.length; j < old.nodes.length; j++) {
++			old.nodes[j].remove();
++		}
++	}
++	for (let i = groups.length; i < reuse.length; i++) {
++		reuse[i].node.remove();
++	}
++	return { overlay, ctx, groups };
++}
+diff --git a/src/pdf/page.js b/src/pdf/page.js
+index 9af7569..ebb99e5 100644
+--- a/src/pdf/page.js
++++ b/src/pdf/page.js
+@@ -22,6 +22,7 @@ import {
+ 	SELECTION_COLOR
+ } from '../common/defines';
+ import { getRectRotationOnText } from './selection';
++import { reconcileOverlay } from './lib/overlay-diff.mjs';
+ 
+ const SVG_NS = 'http://www.w3.org/2000/svg';
+ 
+@@ -58,6 +59,7 @@ export default class Page {
+ 		this._originalPage = originalPage;
+ 		this._pageIndex = originalPage.id - 1;
+ 		this._lastSignature = null;
++		this._overlayState = null;
+ 	}
+ 
+ 	get pageIndex() {
+@@ -835,12 +837,13 @@ export default class Page {
+ 	// Build overlay children, grouping consecutive vector primitives into a
+ 	// single <svg>, so DOM order (and therefore paint order and the backdrop
+ 	// that mix-blend-mode rects blend against) matches the display list
+-	_applyDisplayList(items) {
++	_applyDisplayList(items, sigs) {
+ 		let pageDiv = this._originalPage.div;
+ 		let doc = pageDiv.ownerDocument;
+ 		let overlay = pageDiv.querySelector(':scope > .annotationOverlay');
+ 		if (!items.length) {
+ 			overlay?.remove();
++			this._overlayState = null;
+ 			return;
+ 		}
+ 		if (!overlay) {
+@@ -852,25 +855,26 @@ export default class Page {
+ 			overlay.className = 'annotationOverlay';
+ 			pageDiv.append(overlay);
+ 		}
+-		let { width, height } = this._originalPage.viewport;
+-		let children = [];
+-		let svg = null;
+-		for (let item of items) {
+-			if (item.kind === 'rect') {
+-				children.push(this._createRectElement(doc, item));
+-				svg = null;
+-			}
+-			else {
+-				if (!svg) {
+-					svg = doc.createElementNS(SVG_NS, 'svg');
++		let { width, height, scale } = this._originalPage.viewport;
++		// Lecture Pro (energy/latency): only touch the nodes whose display item changed instead of rebuilding every
++		// element on the page for every pointer move (see overlay-diff.mjs)
++		this._overlayState = reconcileOverlay({
++			overlay,
++			prev: this._overlayState,
++			ctx: `${width}|${height}|${scale}`,
++			items,
++			sigs,
++			create: {
++				rect: item => this._createRectElement(doc, item),
++				svg: () => {
++					let svg = doc.createElementNS(SVG_NS, 'svg');
+ 					svg.setAttribute('class', 'overlayVector');
+ 					svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+-					children.push(svg);
+-				}
+-				svg.append(this._createVectorElement(doc, item));
++					return svg;
++				},
++				vector: item => this._createVectorElement(doc, item),
+ 			}
+-		}
+-		overlay.replaceChildren(...children);
++		});
+ 	}
+ 
+ 	// DOM-based text annotations (editable textareas), diffed in place so that
+@@ -976,13 +980,14 @@ export default class Page {
+ 		// removes foreign children from the page div on reset, so also make sure
+ 		// the overlay from the last apply is still attached
+ 		let items = this._buildDisplayList();
+-		let signature = JSON.stringify(items);
++		let sigs = items.map(item => JSON.stringify(item));
++		let signature = sigs.join('\n');
+ 		let hasOverlay = !!page.div.querySelector(':scope > .annotationOverlay');
+ 		if (signature === this._lastSignature && hasOverlay === (items.length > 0)) {
+ 			return;
+ 		}
+ 		this._lastSignature = signature;
+-		this._applyDisplayList(items);
++		this._applyDisplayList(items, sigs);
+ 	}
+ 
+ 	_drawNoteIconOnCanvas(ctx, color) {
+diff --git a/src/pdf/pdf-view.js b/src/pdf/pdf-view.js
+index 69e45ec..217d422 100644
+--- a/src/pdf/pdf-view.js
++++ b/src/pdf/pdf-view.js
+@@ -54,7 +54,7 @@ import {
+ 	throttle
+ } from '../common/lib/utilities';
+ import { debounce } from '../common/lib/debounce';
+-import { AutoScroll } from './lib/auto-scroll';
++import { AutoScroll } from './lib/auto-scroll.mjs';
+ import { PDFThumbnails } from './pdf-thumbnails';
+ import {
+ 	A11Y_VIRT_CURSOR_DEBOUNCE_LENGTH,
+@@ -1123,6 +1123,7 @@ class PDFView {
+ 
+ 		this._destroyPromise = (async () => {
+ 			this._overlayPopupDelayer.destroy();
++			this._autoScroll?.destroy();
+ 			this._nativeTextSelection?.destroy();
+ 			clearTimeout(this._creationTimeout);
+ 			clearTimeout(this._readAloudSentenceTimeout);
+diff --git a/test/common/active-element-tracker.test.mjs b/test/common/active-element-tracker.test.mjs
+new file mode 100644
+index 0000000..53d19d3
+--- /dev/null
++++ b/test/common/active-element-tracker.test.mjs
+@@ -0,0 +1,82 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { ActiveElementTracker } from '../../src/common/active-element-tracker.mjs';
++
++function makeEnv() {
++	const listeners = {};
++	const win = {
++		addEventListener: (t, f, c) => (listeners[`${t}:${!!c}`] ??= new Set()).add(f),
++		removeEventListener: (t, f, c) => listeners[`${t}:${!!c}`]?.delete(f),
++	};
++	const body = { closest: () => null, name: 'body' };
++	const doc = { activeElement: body, body };
++	const el = (name, { overlay = false } = {}) => ({ name, closest: (sel) => (overlay && sel === '.context-menu-overlay' ? {} : null) });
++	return {
++		win, doc, body, el,
++		fire: (t, c = false) => listeners[`${t}:${c}`]?.forEach(f => f({})),
++		count: () => Object.values(listeners).reduce((n, s) => n + s.size, 0),
++	};
++}
++
++test('registers no timers at all', () => {
++	const env = makeEnv();
++	const calls = [];
++	const si = globalThis.setInterval, st = globalThis.setTimeout, raf = globalThis.requestAnimationFrame;
++	globalThis.setInterval = (...a) => { calls.push('setInterval'); return si(...a); };
++	globalThis.setTimeout = (...a) => { calls.push('setTimeout'); return st(...a); };
++	globalThis.requestAnimationFrame = () => { calls.push('raf'); };
++	try {
++		const t = new ActiveElementTracker({ win: env.win, doc: env.doc });
++		t.start(); env.fire('focusin', true); t.stop();
++	} finally { globalThis.setInterval = si; globalThis.setTimeout = st; globalThis.requestAnimationFrame = raf; }
++	assert.deepEqual(calls, []);
++});
++
++test('remembers the focused element on focusin, ignores body and context-menu overlay content', () => {
++	const env = makeEnv();
++	const t = new ActiveElementTracker({ win: env.win, doc: env.doc });
++	t.start();
++	assert.equal(t.last, null, 'body is never remembered');
++	const a = env.el('a'); env.doc.activeElement = a; env.fire('focusin', true);
++	assert.equal(t.last, a);
++	const menuItem = env.el('menu', { overlay: true }); env.doc.activeElement = menuItem; env.fire('focusin', true);
++	assert.equal(t.last, a, 'focus inside the context menu overlay must not replace the restore target');
++	env.doc.activeElement = env.body; env.fire('focusin', true);
++	assert.equal(t.last, a, 'focus falling back to body keeps the previous element');
++});
++
++test('focus moving into an iframe (window blur/focus) is picked up', () => {
++	const env = makeEnv();
++	const t = new ActiveElementTracker({ win: env.win, doc: env.doc });
++	t.start();
++	const iframe = env.el('iframe'); env.doc.activeElement = iframe; env.fire('blur');
++	assert.equal(t.last, iframe);
++	const other = env.el('input'); env.doc.activeElement = other; env.fire('focus');
++	assert.equal(t.last, other);
++});
++
++test('shouldSkip suppresses sampling (upstream _preventFocus)', () => {
++	const env = makeEnv(); let skip = true;
++	const t = new ActiveElementTracker({ win: env.win, doc: env.doc, shouldSkip: () => skip });
++	t.start();
++	const a = env.el('a'); env.doc.activeElement = a; env.fire('focusin', true);
++	assert.equal(t.last, null);
++	skip = false; env.fire('focusin', true);
++	assert.equal(t.last, a);
++});
++
++test('an externally assigned element is kept until a later sample replaces it', () => {
++	const env = makeEnv(); const t = new ActiveElementTracker({ win: env.win, doc: env.doc });
++	t.start(); const x = env.el('x'); t.last = x;
++	assert.equal(t.last, x);
++});
++
++test('start is idempotent and stop removes every listener', () => {
++	const env = makeEnv(); const t = new ActiveElementTracker({ win: env.win, doc: env.doc });
++	t.start(); t.start();
++	assert.equal(env.count(), 3);
++	t.stop();
++	assert.equal(env.count(), 0);
++	const a = env.el('a'); env.doc.activeElement = a; env.fire('focusin', true);
++	assert.equal(t.last, null);
++});
+diff --git a/test/common/auto-scroll.test.mjs b/test/common/auto-scroll.test.mjs
+new file mode 100644
+index 0000000..0322d80
+--- /dev/null
++++ b/test/common/auto-scroll.test.mjs
+@@ -0,0 +1,165 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { AutoScroll } from '../../src/pdf/lib/auto-scroll.mjs';
++
++// ---- minimal fakes -------------------------------------------------------------------------------------------------
++function makeEnv() {
++	const listeners = {};
++	const frames = new Map();
++	let nextId = 1;
++	let rectCalls = 0;
++	let requested = 0;
++	const win = {
++		addEventListener: (type, fn) => (listeners[type] ??= new Set()).add(fn),
++		removeEventListener: (type, fn) => listeners[type]?.delete(fn),
++		requestAnimationFrame: (cb) => { requested++; const id = nextId++; frames.set(id, cb); return id; },
++		cancelAnimationFrame: (id) => frames.delete(id),
++	};
++	const container = {
++		scrollLeft: 0,
++		scrollTop: 0,
++		ownerDocument: { defaultView: win },
++		getBoundingClientRect: () => { rectCalls++; return { left: 0, top: 0, right: 800, bottom: 600 }; },
++	};
++	return {
++		win, container,
++		fire: (type, event = {}) => listeners[type]?.forEach(fn => fn(event)),
++		listenerCount: () => Object.values(listeners).reduce((n, s) => n + s.size, 0),
++		pending: () => frames.size,
++		requested: () => requested,
++		rectCalls: () => rectCalls,
++		runFrame(ts) { const cbs = [...frames.values()]; frames.clear(); cbs.forEach(cb => cb(ts)); },
++	};
++}
++
++// The upstream implementation (always-on frame loop), copied verbatim, as the behavioural reference
++function referenceAutoScroll({ container }) {
++	const MAX_VELOCITY = 500, SENSITIVITY = 3, MARGIN = 25;
++	const self = { _enabled: true, _container: container, _scrollVector: [0, 0] };
++	let previousTimeStamp, deltaX = 0, deltaY = 0;
++	let scroll = (timestamp) => {
++		if (previousTimeStamp) {
++			let deltaTime = timestamp - previousTimeStamp;
++			if (self._scrollVector[0] !== 0) { deltaY += deltaTime / 1000 * self._scrollVector[0]; let y = Math.floor(deltaY); deltaY -= y; container.scrollLeft += y; }
++			if (self._scrollVector[1] !== 0) { deltaX += deltaTime / 1000 * self._scrollVector[1]; let x = Math.floor(deltaX); deltaX -= x; container.scrollTop += x; }
++		}
++		previousTimeStamp = timestamp;
++		container.ownerDocument.defaultView.requestAnimationFrame(scroll);
++	};
++	container.ownerDocument.defaultView.requestAnimationFrame(scroll);
++	self.move = (event) => {
++		if (event.buttons !== 1) { self._enabled = false; self._scrollVector = [0, 0]; return; }
++		if (!self._enabled) return;
++		let rect = container.getBoundingClientRect();
++		rect = [rect.left + MARGIN, rect.top + MARGIN, rect.right - MARGIN, rect.bottom - MARGIN];
++		let p = [event.clientX, event.clientY];
++		let dx = Math.max(rect[0] - p[0], 0, p[0] - rect[2]);
++		let dy = Math.max(rect[1] - p[1], 0, p[1] - rect[3]);
++		dx *= SENSITIVITY; dy *= SENSITIVITY;
++		if (dx > MAX_VELOCITY) dx = MAX_VELOCITY;
++		if (dy > MAX_VELOCITY) dy = MAX_VELOCITY;
++		if (p[0] < rect[0]) dx *= -1;
++		if (p[1] < rect[1]) dy *= -1;
++		self._scrollVector = [dx, dy];
++	};
++	self.enable = () => { self._enabled = true; };
++	return self;
++}
++
++const drag = (x, y) => ({ buttons: 1, clientX: x, clientY: y });
++const hover = (x, y) => ({ buttons: 0, clientX: x, clientY: y });
++
++// ---- tests ---------------------------------------------------------------------------------------------------------
++test('idle: no animation frame is requested by constructing or by hovering', () => {
++	const env = makeEnv();
++	new AutoScroll({ container: env.container });
++	assert.equal(env.requested(), 0);
++	for (let i = 0; i < 100; i++) env.fire('mousemove', hover(100 + i, 100));
++	assert.equal(env.requested(), 0);
++	assert.equal(env.pending(), 0);
++	assert.equal(env.rectCalls(), 0, 'hover moves must not measure layout');
++});
++
++test('dragging inside the container does not start the loop', () => {
++	const env = makeEnv();
++	new AutoScroll({ container: env.container });
++	for (let i = 0; i < 50; i++) env.fire('mousemove', drag(400, 300));
++	assert.equal(env.requested(), 0);
++});
++
++test('dragging into the edge zone starts exactly one frame, and the loop stops when the pointer returns', () => {
++	const env = makeEnv();
++	new AutoScroll({ container: env.container });
++	env.fire('mousemove', drag(400, 590)); // bottom edge
++	env.fire('mousemove', drag(400, 595));
++	env.fire('mousemove', drag(400, 599));
++	assert.equal(env.pending(), 1, 'one pending frame no matter how many moves');
++	env.runFrame(1000); // first frame only records the timestamp
++	assert.equal(env.container.scrollTop, 0);
++	assert.equal(env.pending(), 1, 'loop continues while scrolling');
++	env.runFrame(1016);
++	assert.ok(env.container.scrollTop > 0);
++	env.fire('mousemove', drag(400, 300)); // back inside
++	env.runFrame(1032);
++	assert.equal(env.pending(), 0, 'loop ends by itself once the vector is zero');
++	const top = env.container.scrollTop;
++	env.runFrame(1048);
++	assert.equal(env.container.scrollTop, top);
++});
++
++test('releasing the button (hover move) disables and cancels the pending frame', () => {
++	const env = makeEnv();
++	const as = new AutoScroll({ container: env.container });
++	env.fire('mousemove', drag(400, 599));
++	assert.equal(env.pending(), 1);
++	env.fire('mousemove', hover(400, 599));
++	assert.equal(env.pending(), 0);
++	// stays disabled until enable() is called (done by the PDF view on pointer down), exactly like upstream
++	env.fire('mousemove', drag(400, 599));
++	assert.equal(env.pending(), 0);
++	as.enable();
++	env.fire('mousemove', drag(400, 599));
++	assert.equal(env.pending(), 1);
++});
++
++test('the container rect is measured once per drag and re-measured after mouseup', () => {
++	const env = makeEnv();
++	new AutoScroll({ container: env.container });
++	for (let i = 0; i < 40; i++) env.fire('mousemove', drag(400, 300 + i));
++	assert.equal(env.rectCalls(), 1);
++	env.fire('mouseup');
++	env.fire('mousemove', drag(400, 300));
++	assert.equal(env.rectCalls(), 2);
++});
++
++test('scroll speed matches the upstream implementation (differences limited to the one-frame start latency)', () => {
++	for (const [x, y] of [[400, 599], [400, 5], [799, 300], [2, 300], [790, 590], [400, 700]]) {
++		const a = makeEnv(); const b = makeEnv();
++		const mine = new AutoScroll({ container: a.container });
++		const ref = referenceAutoScroll({ container: b.container });
++		// upstream has been ticking since construction
++		let ts = 1000;
++		b.runFrame(ts);
++		const ev = drag(x, y);
++		a.fire('mousemove', ev); ref.move(ev);
++		const FRAME = 16.667; const N = 90;
++		for (let i = 0; i < N; i++) { ts += FRAME; a.runFrame(ts); b.runFrame(ts); }
++		const vx = Math.min(500, 3 * Math.max(25 - x, 0, x - 775)); const vy = Math.min(500, 3 * Math.max(25 - y, 0, y - 575));
++		const tolX = vx * FRAME / 1000 + 2; const tolY = vy * FRAME / 1000 + 2;
++		assert.ok(Math.abs(a.container.scrollLeft - b.container.scrollLeft) <= tolX, `scrollLeft ${a.container.scrollLeft} vs ${b.container.scrollLeft} at (${x},${y})`);
++		assert.ok(Math.abs(a.container.scrollTop - b.container.scrollTop) <= tolY, `scrollTop ${a.container.scrollTop} vs ${b.container.scrollTop} at (${x},${y})`);
++		assert.equal(Math.sign(a.container.scrollTop), Math.sign(b.container.scrollTop));
++		assert.equal(Math.sign(a.container.scrollLeft), Math.sign(b.container.scrollLeft));
++	}
++});
++
++test('destroy removes listeners and cancels the frame', () => {
++	const env = makeEnv();
++	const as = new AutoScroll({ container: env.container });
++	assert.equal(env.listenerCount(), 2);
++	env.fire('mousemove', drag(400, 599));
++	assert.equal(env.pending(), 1);
++	as.destroy();
++	assert.equal(env.listenerCount(), 0);
++	assert.equal(env.pending(), 0);
++});
+diff --git a/test/common/host-visibility.test.mjs b/test/common/host-visibility.test.mjs
+new file mode 100644
+index 0000000..45664b5
+--- /dev/null
++++ b/test/common/host-visibility.test.mjs
+@@ -0,0 +1,13 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { isEffectivelyHidden } from '../../src/common/host-visibility.mjs';
++
++test('visibility truth table', () => {
++	const h = (documentHidden, hostHidden, readAloudActive) => isEffectivelyHidden({ documentHidden, hostHidden, readAloudActive });
++	assert.equal(h(false, false, false), false);
++	assert.equal(h(true, false, false), true, 'minimized window / backgrounded app');
++	assert.equal(h(false, true, false), true, 'background tab reported by the host');
++	assert.equal(h(false, true, true), false, 'a background tab that is reading aloud stays active');
++	assert.equal(h(true, true, true), true, 'a hidden document always wins');
++	assert.equal(h(false, undefined, undefined), false);
++});
+diff --git a/test/common/overlay-diff.test.mjs b/test/common/overlay-diff.test.mjs
+new file mode 100644
+index 0000000..e712da1
+--- /dev/null
++++ b/test/common/overlay-diff.test.mjs
+@@ -0,0 +1,124 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { reconcileOverlay } from '../../src/pdf/lib/overlay-diff.mjs';
++
++// ---- tiny fake DOM ---------------------------------------------------------------------------------------------------
++class FakeNode {
++	constructor(tag, data = '') { this.tag = tag; this.data = data; this.children = []; this.parent = null; }
++	_detach() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; } }
++	append(n) { n._detach(); n.parent = this; this.children.push(n); }
++	replaceWith(n) { const p = this.parent; const i = p.children.indexOf(this); n._detach(); p.children.splice(i, 1, n); n.parent = p; this.parent = null; }
++	remove() { this._detach(); }
++	replaceChildren(...ns) { this.children.forEach(c => { c.parent = null; }); this.children = []; ns.forEach(n => this.append(n)); }
++}
++const snap = (n) => `${n.tag}(${n.data})[${n.children.map(snap).join(',')}]`;
++function makeCreate() {
++	const stats = { created: 0 };
++	return {
++		stats,
++		rect: (item) => { stats.created++; return new FakeNode('div', JSON.stringify(item)); },
++		svg: () => { stats.created++; return new FakeNode('svg'); },
++		vector: (item) => { stats.created++; return new FakeNode('v', JSON.stringify(item)); },
++	};
++}
++const sigsOf = (items) => items.map(i => JSON.stringify(i));
++const fresh = (items, ctx = 'c') => { const o = new FakeNode('overlay'); reconcileOverlay({ overlay: o, prev: null, ctx, items, sigs: sigsOf(items), create: makeCreate() }); return snap(o); };
++
++// deterministic PRNG
++function rng(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
++function randomItem(r) {
++	const k = r();
++	if (k < 0.25) return { kind: 'rect', rect: [Math.floor(r() * 3), 0, 5, 5], color: r() < 0.5 ? 'red' : 'blue' };
++	if (k < 0.7) return { kind: 'path', d: `M${Math.floor(r() * 4)} 0`, stroke: 'k' };
++	if (k < 0.9) return { kind: 'circle', cx: Math.floor(r() * 3), cy: 1, r: 2 };
++	return { kind: 'strokedRect', rect: [0, 0, Math.floor(r() * 3), 2] };
++}
++function mutate(items, r) {
++	const out = items.slice();
++	const ops = 1 + Math.floor(r() * 3);
++	for (let i = 0; i < ops; i++) {
++		const k = r();
++		if (k < 0.25 || out.length === 0) out.splice(Math.floor(r() * (out.length + 1)), 0, randomItem(r));
++		else if (k < 0.5) out.splice(Math.floor(r() * out.length), 1);
++		else if (k < 0.9) out[Math.floor(r() * out.length)] = randomItem(r);
++		else out.length = Math.floor(r() * out.length);
++	}
++	return out;
++}
++
++test('incremental result is always identical to a full rebuild (randomized)', () => {
++	for (let seed = 1; seed <= 300; seed++) {
++		const r = rng(seed);
++		let items = Array.from({ length: Math.floor(r() * 12) }, () => randomItem(r));
++		const overlay = new FakeNode('overlay');
++		const create = makeCreate();
++		let state = reconcileOverlay({ overlay, prev: null, ctx: 'c', items, sigs: sigsOf(items), create });
++		assert.equal(snap(overlay), fresh(items), `seed ${seed} initial`);
++		for (let step = 0; step < 40; step++) {
++			items = mutate(items, r);
++			state = reconcileOverlay({ overlay, prev: state, ctx: 'c', items, sigs: sigsOf(items), create });
++			assert.equal(snap(overlay), fresh(items), `seed ${seed} step ${step}`);
++		}
++	}
++});
++
++test('nothing is created or touched when the display list is unchanged', () => {
++	const items = [{ kind: 'path', d: 'M0 0' }, { kind: 'path', d: 'M1 1' }, { kind: 'rect', rect: [0, 0, 1, 1] }, { kind: 'circle', cx: 1, cy: 1, r: 1 }];
++	const overlay = new FakeNode('overlay'); const create = makeCreate();
++	let state = reconcileOverlay({ overlay, prev: null, ctx: 'c', items, sigs: sigsOf(items), create });
++	const nodesBefore = overlay.children.flatMap(function walk(n) { return [n, ...n.children.flatMap(walk)]; });
++	const created = create.stats.created;
++	state = reconcileOverlay({ overlay, prev: state, ctx: 'c', items, sigs: sigsOf(items), create });
++	assert.equal(create.stats.created, created);
++	const nodesAfter = overlay.children.flatMap(function walk(n) { return [n, ...n.children.flatMap(walk)]; });
++	assert.deepEqual(nodesAfter.map((n, i) => n === nodesBefore[i]), nodesBefore.map(() => true), 'same node objects');
++});
++
++test('cost of one changed stroke does not depend on how many strokes the page has', () => {
++	for (const n of [1, 10, 200]) {
++		const items = Array.from({ length: n }, (_, i) => ({ kind: 'path', d: `M${i} 0 L${i} 9` }));
++		const overlay = new FakeNode('overlay'); const create = makeCreate();
++		let state = reconcileOverlay({ overlay, prev: null, ctx: 'c', items, sigs: sigsOf(items), create });
++		const before = create.stats.created;
++		const next = items.slice(); next[n - 1] = { kind: 'path', d: 'M0 0 L99 99' };
++		state = reconcileOverlay({ overlay, prev: state, ctx: 'c', items: next, sigs: sigsOf(next), create });
++		assert.equal(create.stats.created - before, 1, `${n} strokes`);
++	}
++});
++
++test('a new stroke is a single append; removing the last one is a single remove', () => {
++	const items = [{ kind: 'path', d: 'a' }, { kind: 'path', d: 'b' }];
++	const overlay = new FakeNode('overlay'); const create = makeCreate();
++	let state = reconcileOverlay({ overlay, prev: null, ctx: 'c', items, sigs: sigsOf(items), create });
++	const grown = [...items, { kind: 'path', d: 'c' }];
++	const c0 = create.stats.created;
++	state = reconcileOverlay({ overlay, prev: state, ctx: 'c', items: grown, sigs: sigsOf(grown), create });
++	assert.equal(create.stats.created - c0, 1);
++	state = reconcileOverlay({ overlay, prev: state, ctx: 'c', items, sigs: sigsOf(items), create });
++	assert.equal(snap(overlay), fresh(items));
++});
++
++test('rebuilds from scratch when the viewport context or the overlay element changes', () => {
++	const items = [{ kind: 'path', d: 'a' }, { kind: 'rect', rect: [0, 0, 1, 1] }];
++	const overlay = new FakeNode('overlay'); const create = makeCreate();
++	let state = reconcileOverlay({ overlay, prev: null, ctx: 'c1', items, sigs: sigsOf(items), create });
++	const old = overlay.children[0];
++	state = reconcileOverlay({ overlay, prev: state, ctx: 'c2', items, sigs: sigsOf(items), create });
++	assert.notEqual(overlay.children[0], old, 'zoom/resize rebuilds everything');
++	const other = new FakeNode('overlay');
++	state = reconcileOverlay({ overlay: other, prev: state, ctx: 'c2', items, sigs: sigsOf(items), create });
++	assert.equal(snap(other), fresh(items, 'c2'));
++});
++
++test('empty lists and kind switches at the same position', () => {
++	const overlay = new FakeNode('overlay'); const create = makeCreate();
++	let state = reconcileOverlay({ overlay, prev: null, ctx: 'c', items: [], sigs: [], create });
++	assert.equal(snap(overlay), 'overlay()[]');
++	const a = [{ kind: 'path', d: 'x' }];
++	state = reconcileOverlay({ overlay, prev: state, ctx: 'c', items: a, sigs: sigsOf(a), create });
++	const b = [{ kind: 'rect', rect: [0, 0, 1, 1] }];
++	state = reconcileOverlay({ overlay, prev: state, ctx: 'c', items: b, sigs: sigsOf(b), create });
++	assert.equal(snap(overlay), fresh(b));
++	state = reconcileOverlay({ overlay, prev: state, ctx: 'c', items: [], sigs: [], create });
++	assert.equal(snap(overlay), 'overlay()[]');
++});
+diff --git a/test/common/preset-bar-props.test.mjs b/test/common/preset-bar-props.test.mjs
+new file mode 100644
+index 0000000..930a608
+--- /dev/null
++++ b/test/common/preset-bar-props.test.mjs
+@@ -0,0 +1,17 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { presetBarPropsEqual } from '../../src/common/presets.mjs';
++
++test('preset bar: re-render only for relevant changes', () => {
++	const presets = [{ id: 'fact' }];
++	const base = { tool: { type: 'highlight', color: '#ffd400' }, presets, readOnly: false, penExclusive: true, position: 'bottom', onChangeTool: () => {}, onSetPenExclusive: () => {} };
++	assert.equal(presetBarPropsEqual(base, { ...base }), true);
++	assert.equal(presetBarPropsEqual(base, { ...base, onChangeTool: () => {}, onSetPenExclusive: () => {} }), true, 'rebound callbacks are ignored');
++	assert.equal(presetBarPropsEqual(base, { ...base, tool: { type: 'highlight', color: '#ffd400', extra: 1 } }), true, 'unrelated tool fields are ignored');
++	assert.equal(presetBarPropsEqual(base, { ...base, tool: { type: 'underline', color: '#ffd400' } }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, tool: { type: 'highlight', color: '#ff6666' } }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, presets: [...presets] }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, penExclusive: false }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, readOnly: true }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, position: 'top' }), false);
++});
+-- 
+2.43.0
+

@@ -1,0 +1,13 @@
+{
+  "name": "zotflow-lecture-energy-bench",
+  "private": true,
+  "type": "module",
+  "description": "Optional before/after measurement harness for the reader (not part of the plugin build)",
+  "dependencies": {
+    "esbuild": "^0.28.1",
+    "puppeteer-core": "^26.1.0"
+  },
+  "optionalDependencies": {
+    "@sparticuz/chromium": "^158.0.1"
+  }
+}
