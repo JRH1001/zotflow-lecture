@@ -1,0 +1,584 @@
+From 1d747a9cce1779a4ff3c9c09aab8a3a01ac1b910 Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Mon, 21 Dec 2026 21:31:03 +0000
+Subject: [PATCH] Lecture Pro: tap-to-mark and bar settings, new actions, live
+ settings
+
+---
+ src/main.ts                             |   1 +
+ src/services/event-hub.ts               |   3 +
+ src/settings/sections/reader-section.ts |  39 ++++++--
+ src/settings/types.ts                   |  10 ++
+ src/types/zotero-reader.d.ts            |   4 +
+ src/ui/reader/bridge.ts                 |  39 ++++++++
+ src/ui/reader/lecture-options.ts        |  73 ++++++++++++++
+ src/ui/reader/local-view.ts             |   2 +
+ src/ui/reader/view.ts                   |   2 +
+ tests/integration/reader-bridge.test.ts |  37 +++++++
+ tests/unit/lecture-options.test.ts      | 126 ++++++++++++++++++++++++
+ 11 files changed, 329 insertions(+), 7 deletions(-)
+ create mode 100644 src/ui/reader/lecture-options.ts
+ create mode 100644 tests/unit/lecture-options.test.ts
+
+diff --git a/src/main.ts b/src/main.ts
+index f045154..d443e7a 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -701,6 +701,7 @@ export default class ZotFlow extends Plugin {
+         await this.saveData(data);
+         workerBridge.updateSettings(this.settings);
+         services.updateSettings(this.settings);
++        services.eventHub.readerSettingsChanged.emit();
+ 
+         this.applyEditableRegionMarkerVisibility();
+     }
+diff --git a/src/services/event-hub.ts b/src/services/event-hub.ts
+index 12e8380..57ecece 100644
+--- a/src/services/event-hub.ts
++++ b/src/services/event-hub.ts
+@@ -8,6 +8,9 @@ import type { ITaskInfo } from "types/tasks";
+  * no service; emitters and subscribers find it through the ServiceLocator.
+  */
+ export class EventHub {
++    /** Fires after the settings were saved, so open readers can pick up changed Lecture Pro options. */
++    public readonly readerSettingsChanged = new EventBus<[]>();
++
+     /** Fires when an annotation is created/updated/deleted (from editor or reader). */
+     public readonly annotationChanged = new EventBus<
+         [libraryID: number, annotationKey: string, parentItemKey: string]
+diff --git a/src/settings/sections/reader-section.ts b/src/settings/sections/reader-section.ts
+index b344525..e2690dd 100644
+--- a/src/settings/sections/reader-section.ts
++++ b/src/settings/sections/reader-section.ts
+@@ -15,6 +15,10 @@ const PEN_BUTTON_ACTIONS: Record<string, string> = {
+     eraser: "Toggle eraser",
+     pointer: "Toggle select (pointer) tool",
+     penOnly: "Toggle Pen only",
++    undo: "Undo the last mark",
++    redo: "Redo the last undone mark",
++    nextPage: "Next page",
++    previousPage: "Previous page",
+     "preset:h1": "Preset: Heading 1",
+     "preset:h2": "Preset: Heading 2",
+     "preset:h3": "Preset: Heading 3",
+@@ -68,7 +72,7 @@ export class ReaderSection {
+                     },
+                     {
+                         name: "Show the preset bar",
+-                        desc: "Lecture Pro Edition. A floating bar at the bottom of the reader with one-tap presets: headings 1-4 and title (highlights), fact, bold, example, definition and open question (underlines), plus the note, image and draw tools. Requires restart Reader to apply.",
++                        desc: "Lecture Pro Edition. A floating bar at the bottom of the reader with one-tap presets: headings 1-4 and title (highlights), fact, bold, example, definition and open question (underlines), plus the note, image and draw tools. Applies to open readers right away.",
+                         control: {
+                             type: "toggle",
+                             key: "readerPresetBar",
+@@ -76,7 +80,7 @@ export class ReaderSection {
+                     },
+                     {
+                         name: "Preset bar position",
+-                        desc: "Lecture Pro Edition. Which screen edge the preset bar sits at. Requires restart Reader to apply.",
++                        desc: "Lecture Pro Edition. Which screen edge the preset bar sits at. Applies to open readers right away.",
+                         control: {
+                             type: "dropdown",
+                             key: "readerPresetBarPosition",
+@@ -90,7 +94,7 @@ export class ReaderSection {
+                     },
+                     {
+                         name: "Pen side button action",
+-                        desc: "Lecture Pro Edition. What a press of the stylus' side button does while reading a PDF. When an action is set, the browser's context menu for that button is suppressed. Requires restart Reader to apply.",
++                        desc: "Lecture Pro Edition. What a press of the stylus' side button does while reading a PDF. When an action is set, the browser's context menu for that button is suppressed. Applies to open readers right away.",
+                         control: {
+                             type: "dropdown",
+                             key: "readerPenButtonAction",
+@@ -99,7 +103,7 @@ export class ReaderSection {
+                     },
+                     {
+                         name: "Draw pencil: color",
+-                        desc: "Lecture Pro Edition. Color of the pencil the Draw tool starts with. Requires restart Reader to apply.",
++                        desc: "Lecture Pro Edition. Color of the pencil the Draw tool starts with. Applies to open readers right away.",
+                         control: {
+                             type: "dropdown",
+                             key: "readerDrawColor",
+@@ -118,7 +122,7 @@ export class ReaderSection {
+                     },
+                     {
+                         name: "Draw pencil: thickness",
+-                        desc: "Lecture Pro Edition. Line thickness of the pencil the Draw tool starts with. Requires restart Reader to apply.",
++                        desc: "Lecture Pro Edition. Line thickness of the pencil the Draw tool starts with. Applies to open readers right away.",
+                         control: {
+                             type: "dropdown",
+                             key: "readerDrawSize",
+@@ -132,7 +136,7 @@ export class ReaderSection {
+                     },
+                     {
+                         name: "Custom hotkeys",
+-                        desc: "Lecture Pro Edition. One binding per line, \"<action> = <keys>\", e.g. \"note = N\", \"h3 = Alt+3\" or \"image = Ctrl+Shift+I\". Actions: note, image, draw, text, eraser, pointer, penOnly, lastHeading, defaultPreset, nextPreset, previousPreset, h1-h4, title, fact, bold, example, definition, question. Lines without keys are ignored. Works while the reader has focus and no text field is being edited. Requires restart Reader to apply.",
++                        desc: "Lecture Pro Edition. One binding per line, \"<action> = <keys>\", e.g. \"note = N\", \"h3 = Alt+3\" or \"image = Ctrl+Shift+I\". Actions: note, image, draw, text, eraser, pointer, penOnly, undo, redo, nextPage, previousPage, lastHeading, defaultPreset, nextPreset, previousPreset, h1-h4, title, fact, bold, example, definition, question. Lines without keys are ignored. Works while the reader has focus and no text field is being edited. Applies to open readers right away.",
+                         control: {
+                             type: "textarea",
+                             key: "readerHotkeys",
+@@ -141,12 +145,33 @@ export class ReaderSection {
+                     },
+                     {
+                         name: "Return to the default preset after use",
+-                        desc: "Lecture Pro Edition. After a heading, title, bold, example, definition or question annotation, and after a note, text or image annotation, the tool goes back to the default preset (fact: yellow underline). Requires restart Reader to apply.",
++                        desc: "Lecture Pro Edition. After a heading, title, bold, example, definition or question annotation, and after a note, text or image annotation, the tool goes back to the default preset (fact: yellow underline). Applies to open readers right away.",
+                         control: {
+                             type: "toggle",
+                             key: "readerAutoReturnPreset",
+                         },
+                     },
++                    {
++                        name: "Tap to mark",
++                        desc: "Lecture Pro Edition. With a highlight or underline preset active, a short pen tap (under about 8 px and 300 ms) marks the whole line or block under the pen tip with that preset. Line: one line of text, ending at a wide gap so two columns stay separate. Block: a paragraph or bullet, ending at a bigger vertical gap or at the next bullet. Tapping an already marked line or block selects its annotation instead of marking it again. A pen drag still selects precisely and a finger still selects annotations. Off by default. Applies to open readers right away.",
++                        control: {
++                            type: "dropdown",
++                            key: "readerTapMark",
++                            options: {
++                                off: "Off",
++                                line: "Line",
++                                block: "Block",
++                            },
++                        },
++                    },
++                    {
++                        name: "Page buttons, undo/redo and Missed flag in the preset bar",
++                        desc: "Lecture Pro Edition. Adds ◀ ▶ with a \"12 / 48\" page indicator, undo/redo of the last mark, and a Missed button (tap it, then tap the page: leaves a note with the text \"- [ ] missed\") to the preset bar. Turn off for the compact bar. Applies to open readers right away.",
++                        control: {
++                            type: "toggle",
++                            key: "readerBarExtras",
++                        },
++                    },
+                 ],
+             },
+             {
+diff --git a/src/settings/types.ts b/src/settings/types.ts
+index 7778b86..2ff5c13 100644
+--- a/src/settings/types.ts
++++ b/src/settings/types.ts
+@@ -93,6 +93,10 @@ export interface ZotFlowSettings {
+     readerHotkeys: string;
+     /** Lecture Pro Edition: after a heading/bold/example/note/image annotation return to the default preset (fact). */
+     readerAutoReturnPreset: boolean;
++    /** Lecture Pro Edition: a pen tap marks the line/block under the tip with the active highlight/underline preset. */
++    readerTapMark: "off" | "line" | "block";
++    /** Lecture Pro Edition: page buttons, undo/redo and the Missed flag in the preset bar. */
++    readerBarExtras: boolean;
+     epubFontFamily: string;
+     /** CSL renderer: default style id (slug or custom style key). */
+     cslDefaultStyleId: string;
+@@ -142,6 +146,10 @@ export const DEFAULT_HOTKEYS = [
+     "defaultPreset =",
+     "nextPreset =",
+     "previousPreset =",
++    "undo =",
++    "redo =",
++    "nextPage =",
++    "previousPage =",
+     "h1 =",
+     "h2 =",
+     "h3 =",
+@@ -202,6 +210,8 @@ export const DEFAULT_SETTINGS: ZotFlowSettings = {
+     readerPresetBarPosition: "bottom",
+     readerPenButtonAction: "none",
+     readerAutoReturnPreset: true,
++    readerTapMark: "off",
++    readerBarExtras: true,
+     readerDrawColor: "#000000",
+     readerDrawSize: "2",
+     readerHotkeys: DEFAULT_HOTKEYS,
+diff --git a/src/types/zotero-reader.d.ts b/src/types/zotero-reader.d.ts
+index a4bf3bb..1df1c6c 100644
+--- a/src/types/zotero-reader.d.ts
++++ b/src/types/zotero-reader.d.ts
+@@ -41,6 +41,8 @@ export interface CreateReaderOptions {
+     drawColor?: string;
+     drawSize?: number;
+     hotkeys?: string;
++    tapMark?: "off" | "line" | "block";
++    barExtras?: boolean;
+     defaultPresetId?: string;
+     presets?: {
+         id: string;
+@@ -160,6 +162,8 @@ export type ChildAPI = {
+     setColorScheme: (colorScheme: ColorScheme) => Promise<boolean>;
+     /** Lecture Pro: optional so a reader build without it keeps working. */
+     setHostVisible?: (visible: boolean) => void;
++    /** Lecture Pro: apply changed settings to the running reader without a restart. */
++    updateLectureOptions?: (options: Record<string, unknown>) => void;
+     addAnnotation: (annotation: AnnotationJSON) => Promise<boolean>;
+     refreshAnnotations: (annotations: AnnotationJSON[]) => Promise<boolean>;
+     navigate: (navigationInfo: ReaderNavigation) => Promise<boolean>;
+diff --git a/src/ui/reader/bridge.ts b/src/ui/reader/bridge.ts
+index 0bf6291..0ce1204 100644
+--- a/src/ui/reader/bridge.ts
++++ b/src/ui/reader/bridge.ts
+@@ -1,4 +1,5 @@
+ import { HostVisibilityObserver } from "./host-visibility";
++import { LectureOptionsSync, lectureOptions } from "./lecture-options";
+ import type {
+     ChildAPI,
+     ParentAPI,
+@@ -61,6 +62,7 @@ export class IframeReaderBridge {
+     private iframe: HTMLIFrameElement | null = null;
+     private child?: ChildAPI; // Direct reference to Child API (replaces RemoteProxy<ChildAPI>)
+     private visibility?: HostVisibilityObserver; // tells the reader when its tab is hidden (memory)
++    private unsubscribeLectureSettings?: () => void; // pushes changed Lecture Pro settings to the open reader
+     private _state: BridgeState = "idle";
+     private afterBridgeReadyQueue: Array<() => Promise<void>> = [];
+     private afterReaderReadyQueue: Array<() => Promise<void>> = [];
+@@ -598,6 +600,7 @@ export class IframeReaderBridge {
+                             this.child = childAPI;
+                             this._state = "bridge-ready";
+                             this.trackVisibility();
++                            this.trackLectureSettings();
+ 
+                             // Drain after bridge ready queued calls
+                             const tasks = [...this.afterBridgeReadyQueue];
+@@ -788,6 +791,40 @@ export class IframeReaderBridge {
+      * Forwards tab visibility to the reader so it can release rendered pages while hidden. Optional on the child
+      * (a reader build without it keeps working), and a failing call must never break the bridge.
+      */
++    /**
++     * Applies changed Lecture Pro settings (pen button action, hotkeys, bar, tap to mark, ...) to the open reader
++     * right after they are saved, so no reader restart is needed. Optional on the child like setHostVisible.
++     */
++    private trackLectureSettings(): void {
++        this.unsubscribeLectureSettings?.();
++        this.unsubscribeLectureSettings = undefined;
++        // Optional feature: it must never be able to fail the handshake and leave the reader unloaded
++        try {
++            const sync = new LectureOptionsSync(
++                () => lectureOptions(services.settings),
++                (changed) => this.child?.updateLectureOptions?.(changed),
++            );
++            this.unsubscribeLectureSettings =
++                services.eventHub.readerSettingsChanged.subscribe(() => {
++                    try {
++                        sync.sync();
++                    } catch (e) {
++                        services.logService.debug(
++                            "updateLectureOptions failed",
++                            "IframeReaderBridge",
++                            e,
++                        );
++                    }
++                });
++        } catch (e) {
++            services.logService.debug(
++                "Live Lecture Pro settings unavailable",
++                "IframeReaderBridge",
++                e,
++            );
++        }
++    }
++
+     private trackVisibility(): void {
+         this.visibility?.stop();
+         this.visibility = new HostVisibilityObserver(this.container, (visible) => {
+@@ -820,6 +857,8 @@ export class IframeReaderBridge {
+             this._state = "disposing";
+             this.visibility?.stop();
+             this.visibility = undefined;
++            this.unsubscribeLectureSettings?.();
++            this.unsubscribeLectureSettings = undefined;
+             ++this.connectGeneration;
+             this.packInstallModal?.close();
+             this.packInstallModal = undefined;
+diff --git a/src/ui/reader/lecture-options.ts b/src/ui/reader/lecture-options.ts
+new file mode 100644
+index 0000000..f824835
+--- /dev/null
++++ b/src/ui/reader/lecture-options.ts
+@@ -0,0 +1,73 @@
++import type { ZotFlowSettings } from "settings/types";
++
++/** The Lecture Pro options a running reader can apply without a restart (see Reader.updateLectureOptions). */
++export interface LectureOptions {
++    penExclusive: boolean;
++    presetBar: boolean;
++    presetBarPosition: string;
++    barExtras: boolean;
++    penButtonAction: string;
++    autoReturnPreset: boolean;
++    drawColor: string;
++    drawSize: number;
++    hotkeys: string;
++    tapMark: string;
++}
++
++type LectureSettings = Pick<
++    ZotFlowSettings,
++    | "readerPenOnly"
++    | "readerPresetBar"
++    | "readerPresetBarPosition"
++    | "readerBarExtras"
++    | "readerPenButtonAction"
++    | "readerAutoReturnPreset"
++    | "readerDrawColor"
++    | "readerDrawSize"
++    | "readerHotkeys"
++    | "readerTapMark"
++>;
++
++export function lectureOptions(settings: LectureSettings): LectureOptions {
++    return {
++        penExclusive: settings.readerPenOnly,
++        presetBar: settings.readerPresetBar,
++        presetBarPosition: settings.readerPresetBarPosition,
++        barExtras: settings.readerBarExtras,
++        penButtonAction: settings.readerPenButtonAction,
++        autoReturnPreset: settings.readerAutoReturnPreset,
++        drawColor: settings.readerDrawColor,
++        drawSize: Number(settings.readerDrawSize) || 2,
++        hotkeys: settings.readerHotkeys,
++        tapMark: settings.readerTapMark,
++    };
++}
++
++/**
++ * Pushes only the options that changed since the last sync. Sending everything would also reset state the user changed
++ * in the reader itself (for example the bar's "Pen only" switch) whenever an unrelated setting is saved.
++ */
++export class LectureOptionsSync {
++    private last: LectureOptions;
++
++    constructor(
++        private readonly read: () => LectureOptions,
++        private readonly apply: (changed: Partial<LectureOptions>) => void,
++    ) {
++        this.last = read();
++    }
++
++    /** @returns whether anything was sent */
++    sync(): boolean {
++        const next = this.read();
++        const changed: Partial<LectureOptions> = {};
++        for (const key of Object.keys(next) as (keyof LectureOptions)[]) {
++            if (next[key] !== this.last[key])
++                Object.assign(changed, { [key]: next[key] });
++        }
++        this.last = next;
++        if (Object.keys(changed).length === 0) return false;
++        this.apply(changed);
++        return true;
++    }
++}
+diff --git a/src/ui/reader/local-view.ts b/src/ui/reader/local-view.ts
+index e3e6127..2094a77 100644
+--- a/src/ui/reader/local-view.ts
++++ b/src/ui/reader/local-view.ts
+@@ -421,6 +421,8 @@ export class LocalReaderView extends ItemView {
+                     presetBarPosition: services.settings.readerPresetBarPosition,
+                     penButtonAction: services.settings.readerPenButtonAction,
+                     autoReturnPreset: services.settings.readerAutoReturnPreset,
++                    tapMark: services.settings.readerTapMark,
++                    barExtras: services.settings.readerBarExtras,
+                     drawColor: services.settings.readerDrawColor,
+                     drawSize: Number(services.settings.readerDrawSize) || 2,
+                     hotkeys: services.settings.readerHotkeys,
+diff --git a/src/ui/reader/view.ts b/src/ui/reader/view.ts
+index 10a7655..78a4969 100644
+--- a/src/ui/reader/view.ts
++++ b/src/ui/reader/view.ts
+@@ -542,6 +542,8 @@ export class ZoteroReaderView extends ItemView {
+                 presetBarPosition: services.settings.readerPresetBarPosition,
+                 penButtonAction: services.settings.readerPenButtonAction,
+                 autoReturnPreset: services.settings.readerAutoReturnPreset,
++                tapMark: services.settings.readerTapMark,
++                barExtras: services.settings.readerBarExtras,
+                 drawColor: services.settings.readerDrawColor,
+                 drawSize: Number(services.settings.readerDrawSize) || 2,
+                 hotkeys: services.settings.readerHotkeys,
+diff --git a/tests/integration/reader-bridge.test.ts b/tests/integration/reader-bridge.test.ts
+index 68e15c5..b27cb54 100644
+--- a/tests/integration/reader-bridge.test.ts
++++ b/tests/integration/reader-bridge.test.ts
+@@ -54,6 +54,9 @@ const state = vi.hoisted(() => ({
+     annotationFetches: 0,
+ })) as unknown as ReaderBridgeState;
+ 
++// Listeners of the settings-saved event (live Lecture Pro settings)
++const settingsListeners = vi.hoisted(() => new Set<() => void>());
++
+ vi.mock("penpal", () => ({
+     WindowMessenger: class {
+         constructor(_opts: unknown) {}
+@@ -106,6 +109,14 @@ vi.mock("services/services", () => ({
+         get settings() {
+             return state.settings;
+         },
++        eventHub: {
++            readerSettingsChanged: {
++                subscribe: (listener: () => void) => {
++                    settingsListeners.add(listener);
++                    return () => settingsListeners.delete(listener);
++                },
++            },
++        },
+         indexService: {
+             getFileByKey: (key: string) => {
+                 const path = state.notesByKey.get(key);
+@@ -992,3 +1003,29 @@ describe("lifecycle", () => {
+         expect(seen).toHaveLength(1);
+     });
+ });
++
++describe("live Lecture Pro settings", () => {
++    it("forwards only changed options to the reader after a save, and unsubscribes on dispose", async () => {
++        settingsListeners.clear();
++        const before = state.settings;
++        state.settings = { ...DEFAULT_SETTINGS };
++        const h = harness();
++        const updateLectureOptions = vi.fn();
++        Object.assign(h.child, { updateLectureOptions });
++        await h.completeHandshake();
++        expect(settingsListeners.size).toBe(1);
++
++        const save = () => settingsListeners.forEach((listener) => listener());
++        save();
++        expect(updateLectureOptions).not.toHaveBeenCalled();
++
++        state.settings = { ...DEFAULT_SETTINGS, readerTapMark: "block" } as never;
++        save();
++        expect(updateLectureOptions).toHaveBeenCalledTimes(1);
++        expect(updateLectureOptions).toHaveBeenCalledWith({ tapMark: "block" });
++
++        await h.bridge.dispose();
++        expect(settingsListeners.size).toBe(0);
++        state.settings = before;
++    });
++});
+diff --git a/tests/unit/lecture-options.test.ts b/tests/unit/lecture-options.test.ts
+new file mode 100644
+index 0000000..3124fd5
+--- /dev/null
++++ b/tests/unit/lecture-options.test.ts
+@@ -0,0 +1,126 @@
++import { describe, it, expect, vi } from "vitest";
++import { readFileSync } from "node:fs";
++import { resolve } from "node:path";
++import {
++    LectureOptionsSync,
++    lectureOptions,
++    type LectureOptions,
++} from "../../src/ui/reader/lecture-options";
++import { DEFAULT_HOTKEYS, DEFAULT_SETTINGS } from "../../src/settings/types";
++
++const settings: Parameters<typeof lectureOptions>[0] = {
++    readerPenOnly: true,
++    readerPresetBar: true,
++    readerPresetBarPosition: "bottom",
++    readerBarExtras: true,
++    readerPenButtonAction: "none",
++    readerAutoReturnPreset: true,
++    readerDrawColor: "#000000",
++    readerDrawSize: "2",
++    readerHotkeys: "note = N",
++    readerTapMark: "off",
++};
++
++describe("lectureOptions", () => {
++    it("maps the settings to reader option names", () => {
++        expect(lectureOptions(settings)).toEqual({
++            penExclusive: true,
++            presetBar: true,
++            presetBarPosition: "bottom",
++            barExtras: true,
++            penButtonAction: "none",
++            autoReturnPreset: true,
++            drawColor: "#000000",
++            drawSize: 2,
++            hotkeys: "note = N",
++            tapMark: "off",
++        });
++    });
++
++    it("falls back to a medium pencil for an invalid thickness", () => {
++        expect(lectureOptions({ ...settings, readerDrawSize: "x" }).drawSize).toBe(2);
++        expect(lectureOptions({ ...settings, readerDrawSize: "7" }).drawSize).toBe(7);
++    });
++});
++
++describe("LectureOptionsSync", () => {
++    function make() {
++        let current = { ...settings };
++        const apply = vi.fn();
++        const sync = new LectureOptionsSync(() => lectureOptions(current), apply);
++        return {
++            sync,
++            apply,
++            set: (patch: Partial<typeof settings>) => {
++                current = { ...current, ...patch };
++            },
++        };
++    }
++
++    it("sends nothing when nothing changed", () => {
++        const t = make();
++        expect(t.sync.sync()).toBe(false);
++        expect(t.apply).not.toHaveBeenCalled();
++    });
++
++    it("sends only the options that changed, once", () => {
++        const t = make();
++        t.set({ readerTapMark: "block", readerPenButtonAction: "undo" });
++        expect(t.sync.sync()).toBe(true);
++        expect(t.apply).toHaveBeenCalledTimes(1);
++        expect(t.apply).toHaveBeenCalledWith({ tapMark: "block", penButtonAction: "undo" } satisfies Partial<LectureOptions>);
++        expect(t.sync.sync()).toBe(false);
++    });
++
++    it("an unrelated change does not resend the rest (so a Pen only switch made in the reader is kept)", () => {
++        const t = make();
++        t.set({ readerHotkeys: "undo = Ctrl+Z" });
++        t.sync.sync();
++        expect(t.apply).toHaveBeenCalledWith({ hotkeys: "undo = Ctrl+Z" });
++        const arg = t.apply.mock.calls[0]?.[0] as Record<string, unknown>;
++        expect("penExclusive" in arg).toBe(false);
++    });
++
++    it("applies a value that changed back and forth", () => {
++        const t = make();
++        t.set({ readerBarExtras: false });
++        t.sync.sync();
++        t.set({ readerBarExtras: true });
++        t.sync.sync();
++        expect(t.apply).toHaveBeenLastCalledWith({ barExtras: true });
++    });
++});
++
++describe("settings and the reader's action vocabulary", () => {
++    const readerFile = (name: string) =>
++        readFileSync(resolve(__dirname, "../../reader/reader/src/common", name), "utf8");
++    const arrayOf = (source: string, name: string): string[] => {
++        const match = new RegExp(`${name}\\s*=\\s*\\[([^\\]]*)\\]`).exec(source);
++        return [...(match?.[1] ?? "").matchAll(/'([^']+)'/g)].map((m) => m[1] ?? "");
++    };
++    const simplePenActions = arrayOf(readFileSync(resolve(__dirname, "../../reader/reader/src/common/pen-actions.mjs"), "utf8"), "SIMPLE_PEN_ACTIONS");
++
++    it("the settings dropdown offers every simple pen action of the reader", () => {
++        const section = readFileSync(resolve(__dirname, "../../src/settings/sections/reader-section.ts"), "utf8");
++        const block = /const PEN_BUTTON_ACTIONS[^{]*\{([^}]*)\}/.exec(section)?.[1] ?? "";
++        const offered = [...block.matchAll(/^\s*"?([A-Za-z:]+)"?:/gm)].map((m) => m[1]);
++        expect(simplePenActions).toEqual(expect.arrayContaining(["undo", "redo", "nextPage", "previousPage"]));
++        for (const action of simplePenActions) {
++            expect(offered, action).toContain(action);
++        }
++    });
++
++    it("every reader hotkey action is listed in the default hotkeys, and the description names the new ones", () => {
++        const misc = arrayOf(readerFile("hotkeys.mjs"), "MISC_HOTKEY_ACTIONS");
++        for (const action of misc) {
++            expect(DEFAULT_HOTKEYS, action).toContain(`${action} =`);
++        }
++        const section = readFileSync(resolve(__dirname, "../../src/settings/sections/reader-section.ts"), "utf8");
++        expect(section).toContain("undo, redo, nextPage, previousPage");
++    });
++
++    it("tap to mark is off by default, the bar extras are on", () => {
++        expect(DEFAULT_SETTINGS.readerTapMark).toBe("off");
++        expect(DEFAULT_SETTINGS.readerBarExtras).toBe(true);
++    });
++});
+-- 
+2.43.0
+

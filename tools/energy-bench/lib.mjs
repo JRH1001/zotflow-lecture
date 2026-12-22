@@ -26,10 +26,10 @@ export async function launch() {
 	return { server, browser };
 }
 
-export async function openReader(page, variant, opts = READER_OPTS) {
+export async function openReader(page, variant, opts = READER_OPTS, pdfUrl = '/test.pdf') {
 	await page.goto('http://127.0.0.1:8765/', { waitUntil: 'load' });
 	await page.waitForFunction('window.__ready === true');
-	await page.evaluate((v, o) => window.H.open({ readerUrl: `/variants/${v}/reader.html`, pdfUrl: '/test.pdf', opts: o }), variant, opts);
+	await page.evaluate((v, o, u) => window.H.open({ readerUrl: `/variants/${v}/reader.html`, pdfUrl: u, opts: o }), variant, opts, pdfUrl);
 	// wait for first page canvas
 	await page.waitForFunction(() => {
 		const w = window.H.win();

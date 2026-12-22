@@ -53,9 +53,9 @@ jobs:
           npm ci
           npm run build:ci
 
-      - name: Test the tab-visibility observer (host side)
+      - name: Test the host side (tab visibility, lecture settings and live apply)
         working-directory: zotflow
-        run: npx vitest run tests/unit/host-visibility.test.ts
+        run: npx vitest run tests/unit/host-visibility.test.ts tests/unit/lecture-options.test.ts
 
       - name: Package
         run: |

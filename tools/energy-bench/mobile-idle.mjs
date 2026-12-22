@@ -1,0 +1,13 @@
+import { launch, openReader, sleep, READER_OPTS } from './lib.mjs';
+import { cdp, traced, untraced } from './measure.mjs';
+const v = process.argv[2];
+const { server, browser } = await launch();
+const page = await browser.newPage(); const client = await cdp(page);
+await page.evaluateOnNewDocument(() => { window.__ANDROID = true; });
+await client.send('Performance.enable');
+await openReader(page, v, { ...READER_OPTS, mobile: true }); await sleep(10000);
+const info = await page.evaluate(() => { const r = window.H.win()._reader; const pv = r._primaryView; return { mobile: pv._mobile, nts: !!pv._nativeTextSelection, srcdoc: !!window.H.win().document.querySelector('iframe').srcdoc }; });
+const cpu = await untraced(client, 'cpu', () => sleep(15000));
+const t = await traced(page, client, 'idle', () => sleep(10000));
+console.log(v, JSON.stringify(info), `cpu%=${cpu.procCpuPct}`, `timers=${t.timerFires} frames=${t.animFrames} scriptMs=${t.scriptMs}`);
+await browser.close(); server.close();

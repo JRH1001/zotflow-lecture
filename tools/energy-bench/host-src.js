@@ -29,7 +29,9 @@ function makeParentAPI() {
 	const impl = {
 		isLocalReader: () => false,
 		isAndroidApp: () => !!window.__ANDROID,
-		getBlobUrlMap: () => blobMap, getOrigin: () => location.origin, getMathJaxConfig: () => ({}), getColorScheme: () => 'light', getStyleSheets: () => document.styleSheets, getPluginSettings: () => ({}), isIosApp: () => false, isMobile: () => !!window.__ANDROID, isPhone: () => false, isTablet: () => false, isMobileApp: () => !!window.__ANDROID,
+		getBlobUrlMap: () => blobMap,
+		// the host's comment editor (Obsidian's editor in the real plugin): a minimal stand-in so the sidebar can open annotations
+		createAnnotationEditor: (el, opts) => { const ta = document.createElement('div'); ta.className = 'bench-editor'; el?.append?.(ta); return { set: () => {}, onunload: () => ta.remove(), focus: () => {}, getValue: () => opts?.value ?? '' }; }, getOrigin: () => location.origin, getMathJaxConfig: () => ({}), getColorScheme: () => 'light', getStyleSheets: () => document.styleSheets, getPluginSettings: () => ({}), isIosApp: () => false, isMobile: () => !!window.__ANDROID, isPhone: () => false, isTablet: () => false, isMobileApp: () => !!window.__ANDROID,
 		handleEvent: (evt) => { counts[evt.type] = (counts[evt.type] || 0) + 1; if (events.length < 200) events.push(evt.type); },
 		getSDTPack: async () => null,
 		copyAnnotationCitation: async () => {},

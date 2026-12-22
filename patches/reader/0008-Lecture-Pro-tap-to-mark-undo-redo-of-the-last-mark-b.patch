@@ -1,0 +1,1656 @@
+From 11acd81d3dbdc0768eb9556040b3280f9c739da4 Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Mon, 21 Dec 2026 08:06:12 +0000
+Subject: [PATCH] Lecture Pro: tap-to-mark, undo/redo of the last mark, bar
+ state, page buttons, missed flag, live settings
+
+---
+ src/common/annotation-manager.js              |  13 +
+ src/common/components/preset-bar.js           | 116 ++++++--
+ src/common/components/reader-ui.js            |  14 +
+ src/common/hotkeys.mjs                        |   2 +-
+ src/common/marks.mjs                          |  64 +++++
+ src/common/pen-actions.mjs                    |  18 +-
+ src/common/presets.mjs                        |  14 +-
+ src/common/reader.js                          | 225 +++++++++++++++
+ .../stylesheets/components/_preset-bar.scss   | 140 ++++++++++
+ src/index.obsidian.js                         |   4 +
+ src/index.obsidian.reader.js                  |   5 +
+ src/pdf/lib/tap-mark.mjs                      | 262 ++++++++++++++++++
+ src/pdf/pdf-view.js                           | 146 ++++++++--
+ test/common/lecture-actions.test.mjs          |  47 ++++
+ test/common/marks.test.mjs                    |  56 ++++
+ test/common/preset-bar-props.test.mjs         |  15 +
+ test/common/tap-mark.test.mjs                 | 182 ++++++++++++
+ 17 files changed, 1277 insertions(+), 46 deletions(-)
+ create mode 100644 src/common/marks.mjs
+ create mode 100644 src/pdf/lib/tap-mark.mjs
+ create mode 100644 test/common/lecture-actions.test.mjs
+ create mode 100644 test/common/marks.test.mjs
+ create mode 100644 test/common/tap-mark.test.mjs
+
+diff --git a/src/common/annotation-manager.js b/src/common/annotation-manager.js
+index 7991159..55b003b 100644
+--- a/src/common/annotation-manager.js
++++ b/src/common/annotation-manager.js
+@@ -595,6 +595,19 @@ class AnnotationManager {
+ 		});
+ 	}
+ 
++	// Lecture Pro: the newest history points, so the reader can tell whether the last step was a creation
++	get lastUndoPoint() {
++		return this._undoStack[this._undoStack.length - 1] || null;
++	}
++
++	get lastRedoPoint() {
++		return this._redoStack[this._redoStack.length - 1] || null;
++	}
++
++	getAnnotation(id) {
++		return this._annotations.find(x => x.id === id) || null;
++	}
++
+ 	get canUndo() {
+ 		return !!this._undoStack.length;
+ 	}
+diff --git a/src/common/components/preset-bar.js b/src/common/components/preset-bar.js
+index bd75d11..e2674ab 100644
+--- a/src/common/components/preset-bar.js
++++ b/src/common/components/preset-bar.js
+@@ -1,6 +1,7 @@
+ import React, { Fragment, useState } from 'react';
+ import cx from 'classnames';
+ import { presetBarPropsEqual, presetForTool } from '../presets.mjs';
++import { toolLabel } from '../marks.mjs';
+ 
+ // Arrow that points to the screen edge the bar sits at (open) / away from it (closed)
+ const COLLAPSE_GLYPHS = {
+@@ -10,9 +11,31 @@ const COLLAPSE_GLYPHS = {
+ 	right: { open: '▸', closed: '◂' },
+ };
+ 
++// A label that shows for one second (a CSS animation, no timer) and then removes itself. `item.seq` restarts it.
++function Transient({ item, className, onClick }) {
++	let [doneSeq, setDoneSeq] = useState(0);
++	if (!item || item.seq === doneSeq) {
++		return null;
++	}
++	let props = {
++		key: item.seq,
++		className: cx('preset-transient', className),
++		style: { '--preset-color': item.color || 'transparent' },
++		onAnimationEnd: () => setDoneSeq(item.seq),
++	};
++	return onClick
++		? <button type="button" role="status" {...props} onClick={onClick}>{item.text ?? item.label}</button>
++		: <div role="status" {...props}>{item.text ?? item.label}</div>;
++}
++
+ // Lecture Pro: floating bar with one-tap annotation presets (heading, title, fact, bold, ...), the note/image/draw
+ // tools and the "pen only" switch (pen annotates, finger scrolls). Hidden in read-only mode.
+-function PresetBar({ tool, presets, readOnly, penExclusive, position = 'bottom', onChangeTool, onSetPenExclusive }) {
++// Optional extras: page buttons with a "12 / 48" indicator, undo/redo of the last mark and the "Missed" flag.
++function PresetBar({
++	tool, presets, readOnly, penExclusive, position = 'bottom', extras = true,
++	pageLabel, pageIndex = 0, pagesCount = 0, canPrev, canNext, missedArmed, flash, toast,
++	onChangeTool, onSetPenExclusive, onUndo, onRedo, onToggleMissed, onPrevPage, onNextPage
++}) {
+ 	let [collapsed, setCollapsed] = useState(false);
+ 	if (readOnly) {
+ 		return null;
+@@ -46,33 +69,76 @@ function PresetBar({ tool, presets, readOnly, penExclusive, position = 'bottom',
+ 		);
+ 	}
+ 
++	function iconButton(glyph, title, onClick, disabled) {
++		return (
++			<button type="button" className="preset icon" title={title} aria-label={title} disabled={disabled} onClick={onClick}>{glyph}</button>
++		);
++	}
++
++	let chipLabel = toolLabel(tool, presets);
++
+ 	return (
+-		<div className={cx('preset-bar', `pos-${position}`, { collapsed })} role="toolbar" aria-label="Annotation presets">
+-			<button
+-				type="button"
+-				className="preset-collapse"
+-				title={collapsed ? 'Show presets' : 'Hide presets'}
+-				onClick={() => setCollapsed(!collapsed)}
+-			>{collapsed ? COLLAPSE_GLYPHS[position].closed : COLLAPSE_GLYPHS[position].open}</button>
+-			{!collapsed && (
+-				<Fragment>
+-					<div className="preset-group">{presets.filter(p => p.tool === 'highlight').map(presetButton)}</div>
+-					<div className="preset-group">{presets.filter(p => p.tool === 'underline').map(presetButton)}</div>
+-					<div className="preset-group">
+-						{toolButton('note', 'Note', 'Sticky note')}
+-						{toolButton('image', 'Image', 'Image area')}
+-						{toolButton('ink', 'Draw', 'Draw with the pen')}
+-					</div>
++		<Fragment>
++			<div className={cx('preset-bar', `pos-${position}`, { collapsed })} role="toolbar" aria-label="Annotation presets">
++				<button
++					type="button"
++					className="preset-collapse"
++					title={collapsed ? 'Show presets' : 'Hide presets'}
++					onClick={() => setCollapsed(!collapsed)}
++				>{collapsed ? COLLAPSE_GLYPHS[position].closed : COLLAPSE_GLYPHS[position].open}</button>
++				{collapsed && chipLabel && (
+ 					<button
+ 						type="button"
+-						className={cx('preset', 'pen-switch', { active: penExclusive })}
+-						title="Pen only: the pen annotates, the finger scrolls and zooms"
+-						aria-pressed={!!penExclusive}
+-						onClick={() => onSetPenExclusive(!penExclusive)}
+-					>Pen only</button>
+-				</Fragment>
+-			)}
+-		</div>
++						className={cx('preset-chip', active?.tool)}
++						style={{ '--preset-color': active?.color }}
++						title="Active preset (tap to show all presets)"
++						onClick={() => setCollapsed(false)}
++					>{chipLabel}</button>
++				)}
++				{!collapsed && (
++					<Fragment>
++						{extras && (
++							<div className="preset-group preset-pages">
++								{iconButton('◀', 'Previous page', onPrevPage, !canPrev)}
++								{pagesCount > 0 && <span className="preset-page">{pageLabel || pageIndex + 1} / {pagesCount}</span>}
++								{iconButton('▶', 'Next page', onNextPage, !canNext)}
++							</div>
++						)}
++						<div className="preset-group">{presets.filter(p => p.tool === 'highlight').map(presetButton)}</div>
++						<div className="preset-group">{presets.filter(p => p.tool === 'underline').map(presetButton)}</div>
++						<div className="preset-group">
++							{toolButton('note', 'Note', 'Sticky note')}
++							{toolButton('image', 'Image', 'Image area')}
++							{toolButton('ink', 'Draw', 'Draw with the pen')}
++						</div>
++						{extras && (
++							<div className="preset-group">
++								{iconButton('↶', 'Undo the last mark', onUndo)}
++								{iconButton('↷', 'Redo the last undone mark', onRedo)}
++								<button
++									type="button"
++									className={cx('preset', 'missed', { active: missedArmed })}
++									title="Missed: tap here, then tap the page to leave a “- [ ] missed” note"
++									aria-pressed={!!missedArmed}
++									onClick={onToggleMissed}
++								>Missed</button>
++							</div>
++						)}
++						<button
++							type="button"
++							className={cx('preset', 'pen-switch', { active: penExclusive })}
++							title="Pen only: the pen annotates, the finger scrolls and zooms"
++							aria-pressed={!!penExclusive}
++							onClick={() => onSetPenExclusive(!penExclusive)}
++						>Pen only</button>
++					</Fragment>
++				)}
++			</div>
++			<div className={cx('preset-feedback', `pos-${position}`)}>
++				<Transient item={flash} className="preset-flash" />
++				<Transient item={toast} className="preset-toast" onClick={toast?.redo ? onRedo : undefined} />
++			</div>
++		</Fragment>
+ 	);
+ }
+ 
+diff --git a/src/common/components/reader-ui.js b/src/common/components/reader-ui.js
+index d104bb9..3fd6f96 100644
+--- a/src/common/components/reader-ui.js
++++ b/src/common/components/reader-ui.js
+@@ -306,8 +306,22 @@ const ReaderUI = React.forwardRef((props, ref) => {
+ 						readOnly={state.readOnly}
+ 						penExclusive={state.penExclusive}
+ 						position={state.presetBarPosition}
++						extras={state.barExtras}
++						pageLabel={viewStats.pageLabel}
++						pageIndex={viewStats.pageIndex || 0}
++						pagesCount={viewStats.pagesCount || 0}
++						canPrev={viewStats.canNavigateToPreviousPage}
++						canNext={viewStats.canNavigateToNextPage}
++						missedArmed={state.missedArmed}
++						flash={state.presetFlash}
++						toast={state.markToast}
+ 						onChangeTool={props.onChangeTool}
+ 						onSetPenExclusive={props.onSetPenExclusive}
++						onUndo={props.onUndoMark}
++						onRedo={props.onRedoMark}
++						onToggleMissed={props.onToggleMissed}
++						onPrevPage={props.onNavigateToPreviousPage}
++						onNextPage={props.onNavigateToNextPage}
+ 					/>
+ 				)}
+ 				<div id="a11yAnnouncement" aria-live="polite"></div>
+diff --git a/src/common/hotkeys.mjs b/src/common/hotkeys.mjs
+index e0fc143..744ade0 100644
+--- a/src/common/hotkeys.mjs
++++ b/src/common/hotkeys.mjs
+@@ -7,7 +7,7 @@ import { presetById } from './presets.mjs';
+ 
+ /** Tool hotkeys; every preset id (h1, h2, ..., fact, bold, ...) and the pen-button actions below work as well. */
+ export const TOOL_HOTKEY_ACTIONS = ['note', 'image', 'text', 'draw', 'eraser', 'pointer'];
+-export const MISC_HOTKEY_ACTIONS = ['penOnly', 'nextPreset', 'previousPreset', 'defaultPreset', 'lastHeading'];
++export const MISC_HOTKEY_ACTIONS = ['penOnly', 'nextPreset', 'previousPreset', 'defaultPreset', 'lastHeading', 'undo', 'redo', 'nextPage', 'previousPage'];
+ 
+ const MODIFIERS = { ctrl: 'ctrl', control: 'ctrl', alt: 'alt', option: 'alt', shift: 'shift', cmd: 'meta', meta: 'meta', command: 'meta' };
+ 
+diff --git a/src/common/marks.mjs b/src/common/marks.mjs
+new file mode 100644
+index 0000000..45fa6de
+--- /dev/null
++++ b/src/common/marks.mjs
+@@ -0,0 +1,64 @@
++// Helpers for the last-mark undo/redo, the preset labels shown by the bar and the "missed" flag.
++// Pure logic (test/common/marks.test.mjs); reader.js and the preset bar use it.
++
++import { presetForTool } from './presets.mjs';
++
++/** Text of the note created by the bar's "Missed" button. Starts with "- " so it exports as a list/task item. */
++export const MISSED_TEXT = '- [ ] missed';
++
++export const NOTHING_TO_UNDO = 'Nothing to undo';
++export const NOTHING_TO_REDO = 'Nothing to redo';
++
++const TOOL_LABELS = { note: 'Note', image: 'Image', ink: 'Draw', text: 'Text', eraser: 'Eraser', pointer: 'Select', hand: 'Hand' };
++
++/** Label shown for a tool: the preset's label, else the tool's name. */
++export function toolLabel(tool, presets) {
++	const preset = presetForTool(presets, tool);
++	return preset ? preset.label : (TOOL_LABELS[tool?.type] ?? '');
++}
++
++/** Label for an annotation, e.g. "Fact" for a yellow highlight. */
++export function annotationLabel(annotation, presets) {
++	if (!annotation) {
++		return '';
++	}
++	const preset = presetForTool(presets, { type: annotation.type, color: annotation.color });
++	return preset ? preset.label : (TOOL_LABELS[annotation.type] ?? annotation.type ?? '');
++}
++
++/**
++ * Is this annotation-manager history point a creation (every annotation it covers did not exist before)?
++ * Edits and deletions carry the previous annotation, creations carry `undefined`.
++ */
++export function isCreationPoint(point) {
++	return !!point && point.annotations.size > 0 && [...point.annotations.values()].every(x => x === undefined);
++}
++
++export const undoToastText = label => (label ? `Undone: ${label} · Redo` : 'Undone · Redo');
++export const redoToastText = label => (label ? `Redone: ${label}` : 'Redone');
++
++/**
++ * Remembers which history points were undone through the mark undo, so redo only ever re-applies creations that this
++ * undo removed (and never something else that happens to sit on the redo stack).
++ */
++export class MarkRedoTracker {
++	constructor() {
++		this._ids = [];
++	}
++
++	recordUndo(pointID) {
++		this._ids.push(pointID);
++	}
++
++	canRedo(topRedoPointID) {
++		return topRedoPointID !== undefined && this._ids[this._ids.length - 1] === topRedoPointID;
++	}
++
++	consume() {
++		this._ids.pop();
++	}
++
++	clear() {
++		this._ids = [];
++	}
++}
+diff --git a/src/common/pen-actions.mjs b/src/common/pen-actions.mjs
+index 90c13ce..1257d9d 100644
+--- a/src/common/pen-actions.mjs
++++ b/src/common/pen-actions.mjs
+@@ -2,7 +2,7 @@
+ 
+ import { lastHeadingPreset, presetById, presetForTool } from './presets.mjs';
+ 
+-export const SIMPLE_PEN_ACTIONS = ['none', 'nextPreset', 'previousPreset', 'defaultPreset', 'lastHeading', 'eraser', 'pointer', 'penOnly'];
++export const SIMPLE_PEN_ACTIONS = ['none', 'nextPreset', 'previousPreset', 'defaultPreset', 'lastHeading', 'eraser', 'pointer', 'penOnly', 'undo', 'redo', 'nextPage', 'previousPage'];
+ 
+ /** 'preset:<id>' selects a specific preset. Unknown values become 'none'. */
+ export function normalizePenAction(action, presets) {
+@@ -19,7 +19,8 @@ const toolOf = (preset) => ({ type: preset.tool, color: preset.color });
+ 
+ /**
+  * What a press of the side button does now.
+- * Returns null (nothing to do), { type: 'penOnly' } (toggle pen-only mode) or
++ * Returns null (nothing to do), { type: 'penOnly' } (toggle pen-only mode), { type: 'undo' | 'redo' },
++ * { type: 'page', delta: 1 | -1 } or
+  * { type: 'tool', tool, remember } - switch to `tool`; `remember` = keep the current tool so that pressing again
+  * (eraser / pointer toggle) can go back to it.
+  */
+@@ -33,6 +34,19 @@ export function resolvePenAction({ action, presets, defaultId, tool, previousToo
+ 		case 'penOnly':
+ 			return { type: 'penOnly' };
+ 
++		// Undo/redo of the last mark and page turning: reader.js executes these
++		case 'undo':
++			return { type: 'undo' };
++
++		case 'redo':
++			return { type: 'redo' };
++
++		case 'nextPage':
++			return { type: 'page', delta: 1 };
++
++		case 'previousPage':
++			return { type: 'page', delta: -1 };
++
+ 		case 'nextPreset':
+ 		case 'previousPreset': {
+ 			if (!presets.length) {
+diff --git a/src/common/presets.mjs b/src/common/presets.mjs
+index 81585a3..6767783 100644
+--- a/src/common/presets.mjs
++++ b/src/common/presets.mjs
+@@ -47,14 +47,24 @@ export const presetById = (presets, id) => presets.find((p) => p.id === id);
+ /**
+  * React.memo comparator for the preset bar. The reader re-renders its whole UI on every state update (scrolling alone
+  * updates view stats once per frame), but the bar only depends on the tool's type and color, the presets, read-only,
+- * pen-only and its position. The two callbacks are re-bound by the reader on every render yet always point at the same
+- * reader instance, so their identity is deliberately ignored.
++ * pen-only, its position, the optional extras (page indicator, missed flag) and the transient labels. The callbacks are
++ * re-bound by the reader on every render yet always point at the same reader instance, so their identity is
++ * deliberately ignored.
+  */
+ export function presetBarPropsEqual(prev, next) {
+ 	return prev.presets === next.presets
+ 		&& prev.readOnly === next.readOnly
+ 		&& prev.penExclusive === next.penExclusive
+ 		&& prev.position === next.position
++		&& prev.extras === next.extras
++		&& prev.pageLabel === next.pageLabel
++		&& prev.pageIndex === next.pageIndex
++		&& prev.pagesCount === next.pagesCount
++		&& prev.canPrev === next.canPrev
++		&& prev.canNext === next.canNext
++		&& prev.missedArmed === next.missedArmed
++		&& prev.flash === next.flash
++		&& prev.toast === next.toast
+ 		&& (prev.tool === next.tool || (prev.tool?.type === next.tool?.type && prev.tool?.color === next.tool?.color));
+ }
+ 
+diff --git a/src/common/reader.js b/src/common/reader.js
+index ac9c6e2..ef37e11 100644
+--- a/src/common/reader.js
++++ b/src/common/reader.js
+@@ -18,6 +18,18 @@ import {
+ } from './context-menu';
+ import { initPDFPrintService } from '../pdf/pdf-print-service';
+ import { isEffectivelyHidden } from './host-visibility.mjs';
++import { normalizeTapMode } from '../pdf/lib/tap-mark.mjs';
++import {
++	annotationLabel,
++	isCreationPoint,
++	MarkRedoTracker,
++	MISSED_TEXT,
++	NOTHING_TO_REDO,
++	NOTHING_TO_UNDO,
++	redoToastText,
++	toolLabel,
++	undoToastText
++} from './marks.mjs';
+ import { ANNOTATION_COLORS, DEBOUNCE_STATE_CHANGE, DEBOUNCE_STATS_CHANGE, DEFAULT_THEMES, SUSPEND_WHEN_HIDDEN_AFTER } from './defines';
+ import { FocusManager } from './focus-manager';
+ import { KeyboardManager } from './keyboard-manager';
+@@ -151,6 +163,10 @@ class Reader {
+ 		this._suspendTimeout = null;
+ 		// Lecture Pro (energy): visibility reported by the embedding plugin (see setHostVisible)
+ 		this._hostHidden = false;
++		// Lecture Pro: undo/redo of the last mark, bar feedback and the "missed" flag
++		this._markRedo = new MarkRedoTracker();
++		this._feedbackSeq = 0;
++		this._missedPrevTool = null;
+ 
+ 		this.initializedPromise = new Promise(resolve => this._resolveInitializedPromise = resolve);
+ 
+@@ -267,6 +283,11 @@ class Reader {
+ 			presetBar: options.presetBar ?? false,
+ 			presetBarPosition: normalizeBarPosition(options.presetBarPosition),
+ 			penButtonAction: normalizePenAction(options.penButtonAction, normalizePresets(options.presets)),
++			tapMark: normalizeTapMode(options.tapMark),
++			barExtras: options.barExtras ?? true,
++			presetFlash: null,
++			markToast: null,
++			missedArmed: false,
+ 			presets: normalizePresets(options.presets),
+ 			defaultPresetId: options.defaultPresetId ?? DEFAULT_PRESET_ID,
+ 			autoReturnPreset: options.autoReturnPreset ?? false,
+@@ -428,6 +449,9 @@ class Reader {
+ 						onChangePageNumber={(pageNumber, options) => this._lastView.navigate({ pageNumber }, options)}
+ 						onChangePageIndex={(pageIndex, options) => this._lastView.navigate({ pageIndex }, options)}
+ 						onChangeTool={this.setTool.bind(this)}
++						onUndoMark={this.undoMark.bind(this)}
++						onRedoMark={this.redoMark.bind(this)}
++						onToggleMissed={this.toggleMissed.bind(this)}
+ 						onSetPenExclusive={this.setPenExclusive.bind(this)}
+ 						onToggleAppearancePopup={this.toggleAppearancePopup.bind(this)}
+ 						enableReadAloud={this._enableReadAloud}
+@@ -975,6 +999,9 @@ class Reader {
+ 		if (this._state.readOnly && !['pointer', 'hand'].includes(params.type)) {
+ 			return;
+ 		}
++		if (this._state.missedArmed && params.type !== 'note') {
++			this._updateState({ missedArmed: false });
++		}
+ 		let tool = this._state.tool;
+ 		if (params.type && tool.type !== params.type) {
+ 			tool = this._tools[params.type];
+@@ -1061,10 +1088,198 @@ class Reader {
+ 			this.setPenExclusive(!this._state.penExclusive);
+ 			return;
+ 		}
++		if (result.type === 'undo') {
++			this.undoMark();
++			return;
++		}
++		if (result.type === 'redo') {
++			this.redoMark();
++			return;
++		}
++		if (result.type === 'page') {
++			if (result.delta > 0) {
++				this.navigateToNextPage();
++			}
++			else {
++				this.navigateToPreviousPage();
++			}
++			return;
++		}
+ 		if (result.remember) {
+ 			this._previousTool = { type: this._state.tool.type, color: this._state.tool.color };
+ 		}
+ 		this.setTool(result.tool);
++		this._flashTool(this._state.tool);
++	}
++
++	// Lecture Pro: a one-second label near the bar when the preset changes through the side button or a hotkey
++	_flashTool(tool) {
++		let label = toolLabel(tool, this._state.presets);
++		if (!label) {
++			return;
++		}
++		let preset = presetForTool(this._state.presets, tool);
++		this._updateState({ presetFlash: { seq: ++this._feedbackSeq, label, color: preset?.color ?? tool.color ?? null } });
++	}
++
++	_showMarkToast(text, redo) {
++		this._updateState({ markToast: { seq: ++this._feedbackSeq, text, redo } });
++	}
++
++	/**
++	 * Lecture Pro: undo the last mark. Only creations are undone (never an edit or a deletion); repeating steps back
++	 * further through earlier marks. Uses the annotation manager's own history.
++	 * @returns {boolean} Whether a mark was removed
++	 */
++	undoMark() {
++		let point = this._annotationManager.lastUndoPoint;
++		if (!isCreationPoint(point)) {
++			this._showMarkToast(NOTHING_TO_UNDO, false);
++			return false;
++		}
++		let [id] = point.annotations.keys();
++		let label = annotationLabel(this._annotationManager.getAnnotation(id), this._state.presets);
++		// The history is the source of truth: if something downstream throws after the step was popped, the bookkeeping
++		// and the toast must still happen
++		let undone = false;
++		try {
++			this.undo();
++		}
++		finally {
++			undone = this._annotationManager.lastUndoPoint !== point;
++			if (undone) {
++				this._markRedo.recordUndo(point.id);
++				this._showMarkToast(undoToastText(label), true);
++			}
++		}
++		return undone;
++	}
++
++	/**
++	 * Lecture Pro: bring back the mark removed by the last undoMark(). Does nothing for any other redo step.
++	 * @returns {boolean} Whether a mark was restored
++	 */
++	redoMark() {
++		let point = this._annotationManager.lastRedoPoint;
++		if (!point || !this._markRedo.canRedo(point.id)) {
++			this._markRedo.clear();
++			this._showMarkToast(NOTHING_TO_REDO, false);
++			return false;
++		}
++		let restored = [...point.annotations.values()].find(Boolean);
++		let label = annotationLabel(restored, this._state.presets);
++		let redone = false;
++		try {
++			this.redo();
++		}
++		finally {
++			redone = this._annotationManager.lastRedoPoint !== point;
++			if (redone) {
++				this._markRedo.consume();
++				this._showMarkToast(redoToastText(label), false);
++			}
++		}
++		return redone;
++	}
++
++	/**
++	 * Lecture Pro: "Missed" flag. Arms a one-shot note: the next tap on the page creates a sticky note whose text is
++	 * "- [ ] missed", then the previous tool comes back. Calling it again cancels.
++	 */
++	toggleMissed() {
++		if (this._state.readOnly) {
++			return;
++		}
++		if (this._state.missedArmed) {
++			this._finishMissed();
++			return;
++		}
++		let tool = this._state.tool;
++		this._missedPrevTool = tool.type === 'note' ? { type: 'pointer' } : { type: tool.type, color: tool.color };
++		this.setTool({ type: 'note' });
++		this._updateState({ missedArmed: true });
++	}
++
++	_finishMissed() {
++		let back = this._missedPrevTool || { type: 'pointer' };
++		this._missedPrevTool = null;
++		this._updateState({ missedArmed: false });
++		this.setTool(back);
++	}
++
++	setBarExtras(barExtras) {
++		this._updateState({ barExtras: !!barExtras });
++	}
++
++	// Lecture Pro: what the pen's side button does, applied to the open views (adds/removes their listeners)
++	setPenButtonAction(action) {
++		action = normalizePenAction(action, this._state.presets);
++		this._updateState({ penButtonAction: action });
++		this._primaryView?.setPenButtonAction?.(action);
++		this._secondaryView?.setPenButtonAction?.(action);
++	}
++
++	setHotkeys(text) {
++		this._hotkeys = parseHotkeys(text, this._state.presets);
++	}
++
++	// Lecture Pro: color/thickness the Draw tool uses (the tool object is shared with the view, so it applies at once)
++	setDrawPencil({ color, size } = {}) {
++		let ink = this._tools.ink;
++		if (/^#[0-9a-f]{6}$/i.test(color)) {
++			ink.color = color;
++		}
++		if (Number(size) > 0) {
++			ink.size = Number(size);
++		}
++		if (this._state.tool.type === 'ink') {
++			this._updateState({ tool: { ...ink } });
++			this._primaryView?.setTool?.(ink);
++			this._secondaryView?.setTool?.(ink);
++		}
++	}
++
++	/**
++	 * Lecture Pro: apply changed settings to the running reader, no restart needed. Only the keys that are present are
++	 * applied: presetBar, presetBarPosition, barExtras, autoReturnPreset, penExclusive, penButtonAction, hotkeys,
++	 * drawColor, drawSize, tapMark.
++	 */
++	updateLectureOptions(options = {}) {
++		if ('presetBar' in options) {
++			this.setPresetBar(options.presetBar);
++		}
++		if ('presetBarPosition' in options) {
++			this.setPresetBarPosition(options.presetBarPosition);
++		}
++		if ('barExtras' in options) {
++			this.setBarExtras(options.barExtras);
++		}
++		if ('autoReturnPreset' in options) {
++			this.setAutoReturnPreset(options.autoReturnPreset);
++		}
++		if ('penExclusive' in options) {
++			this.setPenExclusive(options.penExclusive);
++		}
++		if ('penButtonAction' in options) {
++			this.setPenButtonAction(options.penButtonAction);
++		}
++		if ('hotkeys' in options) {
++			this.setHotkeys(options.hotkeys);
++		}
++		if ('drawColor' in options || 'drawSize' in options) {
++			this.setDrawPencil({ color: options.drawColor, size: options.drawSize });
++		}
++		if ('tapMark' in options) {
++			this.setTapMark(options.tapMark);
++		}
++	}
++
++	// Lecture Pro: tap-to-mark mode ('off' | 'line' | 'block'), applied to the open views
++	setTapMark(mode) {
++		mode = normalizeTapMode(mode);
++		this._updateState({ tapMark: mode });
++		this._primaryView?.setTapMark?.(mode);
++		this._secondaryView?.setTapMark?.(mode);
+ 	}
+ 
+ 	setPresetBarPosition(position) {
+@@ -2114,6 +2329,11 @@ class Reader {
+ 		}, DEBOUNCE_STATS_CHANGE);
+ 
+ 		let onAddAnnotation = (annotation, select) => {
++			// Lecture Pro: the armed "missed" flag turns the next note into a to-do line
++			let missed = this._state.missedArmed && annotation.type === 'note';
++			if (missed && !annotation.comment) {
++				annotation = { ...annotation, comment: MISSED_TEXT };
++			}
+ 			annotation = this._annotationManager.addAnnotation(annotation);
+ 			// Tell screen readers the annotation was added after focus is settled
+ 			setTimeout(() => {
+@@ -2124,6 +2344,10 @@ class Reader {
+ 			if (select) {
+ 				this.setSelectedAnnotations([annotation.id], true);
+ 			}
++			if (missed) {
++				this._finishMissed();
++				return annotation;
++			}
+ 			// Lecture Pro: after a one-shot preset (heading, bold, ...), a note, text or image go back to the default preset
+ 			let backTo = this._state.autoReturnPreset && presetAfterAnnotation({
+ 				presets: this._state.presets,
+@@ -2275,6 +2499,7 @@ class Reader {
+ 			readOnly: this._state.readOnly,
+ 			penExclusive: this._state.penExclusive,
+ 			penButtonAction: this._state.penButtonAction,
++			tapMark: this._state.tapMark,
+ 			onPenButton: () => this.handlePenButton(),
+ 			preview: this._preview,
+ 			tools: this._tools, // Read-only. Useful for retrieving properties (e.g., size, color) from an inactive tool
+diff --git a/src/common/stylesheets/components/_preset-bar.scss b/src/common/stylesheets/components/_preset-bar.scss
+index 6bd6329..9f0d878 100644
+--- a/src/common/stylesheets/components/_preset-bar.scss
++++ b/src/common/stylesheets/components/_preset-bar.scss
+@@ -109,3 +109,143 @@
+ 		transform: translateY(-50%);
+ 	}
+ }
++
++// Collapsed bar: the active preset as a small colored chip next to the arrow
++.preset-bar {
++	.preset-chip {
++		height: 44px;
++		padding: 0 12px;
++		border: 2px solid transparent;
++		border-radius: 10px;
++		background: var(--material-button, rgba(128, 128, 128, 0.25));
++		color: var(--fill-primary);
++		font: 600 14px/1 sans-serif;
++		cursor: pointer;
++		touch-action: manipulation;
++
++		&.highlight {
++			background: var(--preset-color);
++			color: #1a1a1a;
++		}
++
++		&.underline {
++			box-shadow: inset 0 -6px 0 var(--preset-color);
++		}
++	}
++
++	.preset.icon {
++		min-width: 44px;
++		padding: 0;
++		font-size: 18px;
++
++		&:disabled {
++			opacity: 0.35;
++			cursor: default;
++		}
++	}
++
++	.preset-page {
++		min-width: 64px;
++		text-align: center;
++		align-self: center;
++		font: 600 14px/1 sans-serif;
++		color: var(--fill-secondary);
++		white-space: nowrap;
++	}
++
++	.preset.missed.active {
++		background: var(--accent-orange, #f19837);
++		color: #1a1a1a;
++	}
++}
++
++// One-second labels (preset changed by the pen button/hotkey, mark undone). Pure CSS animation, no timers.
++.preset-feedback {
++	position: fixed;
++	z-index: 6;
++	display: flex;
++	flex-direction: column;
++	align-items: center;
++	gap: 6px;
++	pointer-events: none;
++	left: 50%;
++	transform: translateX(-50%);
++	bottom: 96px;
++
++	&.pos-top {
++		bottom: auto;
++		top: 112px;
++	}
++
++	&.pos-left,
++	&.pos-right {
++		bottom: auto;
++		top: 50%;
++		transform: translateY(-50%);
++		align-items: flex-start;
++	}
++
++	&.pos-left {
++		left: 84px;
++	}
++
++	&.pos-right {
++		left: auto;
++		right: 84px;
++		align-items: flex-end;
++	}
++}
++
++.preset-transient {
++	padding: 8px 14px;
++	border: 0;
++	border-radius: 10px;
++	background: var(--material-toolbar);
++	color: var(--fill-primary);
++	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3), inset 0 -4px 0 var(--preset-color, transparent);
++	font: 600 15px/1 sans-serif;
++	white-space: nowrap;
++	animation: preset-transient 1s ease-out forwards;
++}
++
++button.preset-transient {
++	pointer-events: auto;
++	cursor: pointer;
++	touch-action: manipulation;
++}
++
++@keyframes preset-transient {
++	0% {
++		opacity: 0;
++		transform: translateY(4px);
++	}
++
++	12% {
++		opacity: 1;
++		transform: none;
++	}
++
++	75% {
++		opacity: 1;
++	}
++
++	100% {
++		opacity: 0;
++	}
++}
++
++@media (prefers-reduced-motion: reduce) {
++	.preset-transient {
++		animation-name: preset-transient-static;
++	}
++
++	@keyframes preset-transient-static {
++		0%, 75% {
++			opacity: 1;
++		}
++
++		100% {
++			opacity: 0;
++		}
++	}
++}
+diff --git a/src/index.obsidian.js b/src/index.obsidian.js
+index 3307c7a..8ddd261 100644
+--- a/src/index.obsidian.js
++++ b/src/index.obsidian.js
+@@ -57,6 +57,10 @@ import { initializeEditorMathJax } from "./obsidian-mathjax.js";
+ 			setHostVisible(visible) {
+ 				readerAdapter.setHostVisible(visible);
+ 			},
++			// Lecture Pro: changed settings, applied to the open reader without a restart
++			updateLectureOptions(options) {
++				readerAdapter.updateLectureOptions(options);
++			},
+ 			async addAnnotation(annotation) {
+ 				readerAdapter.addAnnotation(annotation);
+ 				return true;
+diff --git a/src/index.obsidian.reader.js b/src/index.obsidian.reader.js
+index 07bfcbb..7412c88 100644
+--- a/src/index.obsidian.reader.js
++++ b/src/index.obsidian.reader.js
+@@ -250,6 +250,11 @@ export default class ZoteroReaderAdapter {
+ 		this.reader?.setHostVisible?.(visible);
+ 	}
+ 
++	// Lecture Pro: changed settings for the running reader (see Reader.updateLectureOptions)
++	updateLectureOptions(options) {
++		this.reader?.updateLectureOptions?.(options);
++	}
++
+ 	applyColorScheme(colorScheme, document) {
+ 		if (!document) return;
+ 
+diff --git a/src/pdf/lib/tap-mark.mjs b/src/pdf/lib/tap-mark.mjs
+new file mode 100644
+index 0000000..6e3a7ef
+--- /dev/null
++++ b/src/pdf/lib/tap-mark.mjs
+@@ -0,0 +1,262 @@
++// Tap-to-mark: finds the line or block of text under a pen tap from a page's characters.
++// Pure logic (test/common/tap-mark.test.mjs); pdf-view.js turns the result into a highlight/underline annotation.
++//
++// `chars` is the page's character list as the reader produces it: { c, rect: [x1, y1, x2, y2], rotation?, ignorable? }
++// in PDF user space (y grows upwards), in reading order. Only upright text (rotation 0) is detected.
++//
++// A LINE is the run of characters on one baseline that ends at a large horizontal gap (so the two columns of a slide
++// are never merged). A BLOCK is the lines below/above it that belong to the same paragraph or bullet: it ends at a
++// larger vertical gap, at the next bullet glyph, or when the next line is no longer in the same column.
++// Every threshold is a multiple of the line height, so it scales with the font size. Tune them in DEFAULTS.
++
++export const DEFAULTS = {
++	maxGapFactor: 2.0, // horizontal gap that ends a line, in line heights
++	bulletGapFactor: 6.0, // gap allowed between a bullet glyph and the text after it
++	blockGapFactor: 1.5, // line pitch (centre to centre) above which a new block starts
++	lineOverlap: 0.5, // vertical overlap (share of the smaller height) needed to be on the same line
++	tapSlackFactor: 0.6, // how far outside a character the pen tip may be, in line heights
++	minPitchFactor: 0.3, // a line must be at least this far below another to count as "next line"
++};
++
++export const TAP_MAX_MOVE = 8; // px
++export const TAP_MAX_MS = 300;
++
++/** 'off' | 'line' | 'block'; anything else is 'off'. */
++export function normalizeTapMode(value) {
++	return value === 'line' || value === 'block' ? value : 'off';
++}
++
++/** A pen contact is a tap when it barely moved and was short. */
++export function isTap({ dx, dy, dtMs }, { maxMove = TAP_MAX_MOVE, maxMs = TAP_MAX_MS } = {}) {
++	return Math.hypot(dx, dy) < maxMove && dtMs >= 0 && dtMs < maxMs;
++}
++
++const BULLET_CHARS = new Set(['•', '●', '▪', '➢', '◦', '‣', '▸', '►', '■', '□', '▫', '◆', '◇', '○', '➤', '➔', '➜', '❖', '✦']);
++// Symbol / Wingdings bullets are extracted as private-use characters (e.g. U+F0B7, U+F0A7, U+F0D8)
++const PRIVATE_USE_BULLET = /^[\uF000-\uF0FF]$/;
++
++export function isBulletGlyph(c) {
++	return typeof c === 'string' && (BULLET_CHARS.has(c) || PRIVATE_USE_BULLET.test(c));
++}
++
++const width = r => r[2] - r[0];
++const height = r => r[3] - r[1];
++const centerY = r => (r[1] + r[3]) / 2;
++
++function isUsable(char) {
++	return !!char && !!char.rect && !char.ignorable && height(char.rect) > 0 && !(char.rotation > 0);
++}
++
++// Nearest usable character in a direction, skipping ignorable ones (they stay inside the range)
++function neighbor(chars, index, step) {
++	for (let i = index + step; i >= 0 && i < chars.length; i += step) {
++		if (isUsable(chars[i])) {
++			return i;
++		}
++	}
++	return -1;
++}
++
++function onSameLine(a, b, o) {
++	let overlap = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
++	return overlap >= o.lineOverlap * Math.min(height(a), height(b));
++}
++
++// Do two neighbouring characters belong to the same line piece (a before b in reading order)?
++function joins(a, b, o) {
++	if (!onSameLine(a.rect, b.rect, o)) {
++		return false;
++	}
++	let gap = b.rect[0] - a.rect[2];
++	if (gap < -Math.max(width(a.rect), width(b.rect))) {
++		return false; // jumped back to the left: a new line
++	}
++	let lineHeight = Math.max(height(a.rect), height(b.rect));
++	let limit = (isBulletGlyph(a.c) ? o.bulletGapFactor : o.maxGapFactor) * lineHeight;
++	return gap <= limit;
++}
++
++// The line piece around `index`: { start, end } (inclusive, untrimmed)
++function lineAround(chars, index, o) {
++	let start = index;
++	let end = index;
++	for (let cur = index; ;) {
++		let prev = neighbor(chars, cur, -1);
++		if (prev < 0 || !joins(chars[prev], chars[cur], o)) {
++			break;
++		}
++		start = cur = prev;
++	}
++	for (let cur = index; ;) {
++		let next = neighbor(chars, cur, 1);
++		if (next < 0 || !joins(chars[cur], chars[next], o)) {
++			break;
++		}
++		end = cur = next;
++	}
++	return { start, end };
++}
++
++function firstUsable(chars, from, to) {
++	for (let i = from; i <= to; i++) {
++		if (isUsable(chars[i])) {
++			return i;
++		}
++	}
++	return -1;
++}
++
++function startsWithBullet(chars, seg) {
++	let i = firstUsable(chars, seg.start, seg.end);
++	return i >= 0 && isBulletGlyph(chars[i].c);
++}
++
++// Bounding box and typical (median) character height of a line piece
++function metrics(chars, seg) {
++	let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
++	let heights = [];
++	for (let i = seg.start; i <= seg.end; i++) {
++		if (!isUsable(chars[i])) {
++			continue;
++		}
++		let r = chars[i].rect;
++		x1 = Math.min(x1, r[0]);
++		y1 = Math.min(y1, r[1]);
++		x2 = Math.max(x2, r[2]);
++		y2 = Math.max(y2, r[3]);
++		heights.push(height(r));
++	}
++	heights.sort((a, b) => a - b);
++	return { x1, y1, x2, y2, h: heights[heights.length >> 1] || 1 };
++}
++
++// The line piece directly below (step = -1) or above (step = 1) `seg` in the same column, or null. Looks at the page
++// geometry, not at the order of the characters, because pdf.js emits two-column slides line by line across both columns.
++function neighborLine(chars, seg, step, o) {
++	let m = metrics(chars, seg);
++	let centre = (m.y1 + m.y2) / 2;
++	let best = -1;
++	let bestPitch = Infinity;
++	for (let i = 0; i < chars.length; i++) {
++		if (i >= seg.start && i <= seg.end || !isUsable(chars[i])) {
++			continue;
++		}
++		let r = chars[i].rect;
++		let pitch = step < 0 ? centre - centerY(r) : centerY(r) - centre; // distance in the wanted direction
++		if (pitch < o.minPitchFactor * Math.min(m.h, height(r)) || pitch > o.blockGapFactor * Math.max(m.h, height(r))) {
++			continue;
++		}
++		if (!(r[2] > m.x1 && r[0] < m.x2)) {
++			continue; // not in the same column
++		}
++		if (pitch < bestPitch) {
++			bestPitch = pitch;
++			best = i;
++		}
++	}
++	return best < 0 ? null : lineAround(chars, best, o);
++}
++
++function trim(chars, range, keep) {
++	let { start, end } = range;
++	let skip = i => i !== keep && (!isUsable(chars[i]) || isBulletGlyph(chars[i].c));
++	while (start < end && skip(start)) {
++		start++;
++	}
++	while (end > start && (i => i !== keep && !isUsable(chars[i]))(end)) {
++		end--;
++	}
++	return { start, end };
++}
++
++/** Index of the character under (or right next to) the pen tip, or -1. */
++export function findCharAt(chars, x, y, options = {}) {
++	let o = { ...DEFAULTS, ...options };
++	let best = -1;
++	let bestDist = Infinity;
++	for (let i = 0; i < chars.length; i++) {
++		let char = chars[i];
++		if (!isUsable(char)) {
++			continue;
++		}
++		let r = char.rect;
++		let slack = o.tapSlackFactor * height(r);
++		let dx = x < r[0] ? r[0] - x : x > r[2] ? x - r[2] : 0;
++		let dy = y < r[1] ? r[1] - y : y > r[3] ? y - r[3] : 0;
++		if (dx > slack || dy > slack) {
++			continue;
++		}
++		let dist = dx * dx + dy * dy;
++		if (dist < bestDist) {
++			bestDist = dist;
++			best = i;
++		}
++	}
++	return best;
++}
++
++/**
++ * The unit to mark for a tap at (x, y), or null when the tip is not on text. `mode` is 'line' or 'block'.
++ * Returns { start, end, segments }: `segments` are the contiguous character ranges (inclusive indices, top to bottom)
++ * that make up the unit; a line is one segment, a block is one per line.
++ */
++export function detectUnit(chars, point, mode, options = {}) {
++	let o = { ...DEFAULTS, ...options };
++	if (!Array.isArray(chars) || !chars.length || (mode !== 'line' && mode !== 'block')) {
++		return null;
++	}
++	let tapped = findCharAt(chars, point.x, point.y, o);
++	if (tapped < 0) {
++		return null;
++	}
++	let line = lineAround(chars, tapped, o);
++	let lines = [line];
++	if (mode === 'block') {
++		let top = line;
++		while (!startsWithBullet(chars, top)) {
++			let above = neighborLine(chars, top, 1, o);
++			if (!above) {
++				break;
++			}
++			lines.unshift(above);
++			top = above;
++		}
++		let bottom = line;
++		for (;;) {
++			let below = neighborLine(chars, bottom, -1, o);
++			if (!below || startsWithBullet(chars, below)) {
++				break;
++			}
++			lines.push(below);
++			bottom = below;
++		}
++	}
++	let segments = lines.map(seg => trim(chars, seg, tapped));
++	return {
++		start: Math.min(...segments.map(x => x.start)),
++		end: Math.max(...segments.map(x => x.end)),
++		segments,
++	};
++}
++
++function unionRect(rects) {
++	let r = [Infinity, Infinity, -Infinity, -Infinity];
++	for (let rect of rects || []) {
++		r = [Math.min(r[0], rect[0]), Math.min(r[1], rect[1]), Math.max(r[2], rect[2]), Math.max(r[3], rect[3])];
++	}
++	return r;
++}
++
++/** Do two annotation positions cover (nearly) the same area? Used to select an existing mark instead of duplicating it. */
++export function coversSameArea(rectsA, rectsB, minOverlap = 0.6) {
++	let a = unionRect(rectsA);
++	let b = unionRect(rectsB);
++	let iw = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
++	let ih = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
++	if (!(iw > 0) || !(ih > 0)) {
++		return false;
++	}
++	let inter = iw * ih;
++	let union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter;
++	return union > 0 && inter / union >= minOverlap;
++}
+diff --git a/src/pdf/pdf-view.js b/src/pdf/pdf-view.js
+index 217d422..88e7dfb 100644
+--- a/src/pdf/pdf-view.js
++++ b/src/pdf/pdf-view.js
+@@ -55,6 +55,7 @@ import {
+ } from '../common/lib/utilities';
+ import { debounce } from '../common/lib/debounce';
+ import { AutoScroll } from './lib/auto-scroll.mjs';
++import { coversSameArea, detectUnit, isTap, normalizeTapMode, TAP_MAX_MOVE } from './lib/tap-mark.mjs';
+ import { PDFThumbnails } from './pdf-thumbnails';
+ import {
+ 	A11Y_VIRT_CURSOR_DEBOUNCE_LENGTH,
+@@ -98,6 +99,9 @@ class PDFView {
+ 		this._tools = options.tools;
+ 		// Lecture Pro: pen annotates, finger scrolls (see src/common/pen-input.mjs)
+ 		this._pen = new PenInput({ exclusive: options.penExclusive ?? false });
++		// Lecture Pro: pen tap marks the line/block under the tip ('off' | 'line' | 'block'), see tap-mark.mjs
++		this._tapMark = normalizeTapMode(options.tapMark);
++		this._tapStart = null;
+ 		this._penButtonAction = options.penButtonAction ?? 'none';
+ 		this._outline = options.outline;
+ 		this._lightTheme = options.lightTheme;
+@@ -357,21 +361,9 @@ class PDFView {
+ 
+ 		// Lecture Pro: programmable action for the pen's side button. The press is seen while hovering (pointermove) or
+ 		// touching (pointerdown); the context menu the browser may open for it is suppressed when an action is set.
+-		if (this._penButtonAction !== 'none') {
+-			const onPenButton = (event) => {
+-				if (this._pen.barrelPressed(event.pointerType, event.buttons)) {
+-					this._options.onPenButton?.();
+-				}
+-			};
+-			this._iframeWindow.addEventListener('pointerdown', onPenButton, true);
+-			this._iframeWindow.addEventListener('pointermove', onPenButton, true);
+-			this._iframeWindow.addEventListener('contextmenu', (event) => {
+-				if (this._pen.contextMenuFromBarrel(event.pointerType)) {
+-					event.preventDefault();
+-					event.stopImmediatePropagation();
+-				}
+-			}, true);
+-		}
++		// (The listeners only exist while an action is set, so the idle cost stays zero. setPenButtonAction switches them live.)
++		this._penButtonListeners = null;
++		this._syncPenButtonListeners();
+ 		this._iframeWindow.addEventListener('contextmenu', this._handleContextMenu.bind(this));
+ 		this._iframeWindow.addEventListener('keyup', this._onKeyUp);
+ 		this._iframeWindow.addEventListener('keydown', this._handleKeyDown.bind(this), true);
+@@ -2899,6 +2891,10 @@ class PDFView {
+ 
+ 		this.action = action;
+ 		this.pointerDownPosition = position;
++		// Lecture Pro: remember where/when a pen contact started to tell a tap from a drag
++		this._tapStart = this._tapMark !== 'off' && action.type === 'selectText' && event.pointerType === 'pen'
++			? { x: event.clientX, y: event.clientY, t: event.timeStamp, moved: false }
++			: null;
+ 		this.updateCursor(action);
+ 		// Select text, and/or object, otherwise unselect
+ 
+@@ -3093,6 +3089,11 @@ class PDFView {
+ 			return;
+ 		}
+ 
++		if (this._tapStart && !this._tapStart.moved
++			&& Math.hypot(event.clientX - this._tapStart.x, event.clientY - this._tapStart.y) >= TAP_MAX_MOVE) {
++			this._tapStart.moved = true;
++		}
++
+ 		// Don't cancel a highlight/underline annotation just created in word selection mode
+ 		// when the highlight/underline tool is enabled
+ 		this._creationTimeout = null;
+@@ -3504,6 +3505,115 @@ class PDFView {
+ 			|| (this.action.type === 'selectText' && this._isSelectionCollapsed());
+ 	}
+ 
++	setPenButtonAction(action) {
++		this._penButtonAction = action ?? 'none';
++		this._syncPenButtonListeners();
++	}
++
++	_syncPenButtonListeners() {
++		let win = this._iframeWindow;
++		if (!win) {
++			return;
++		}
++		let wanted = this._penButtonAction !== 'none';
++		if (wanted && !this._penButtonListeners) {
++			const onPenButton = (event) => {
++				if (this._pen.barrelPressed(event.pointerType, event.buttons)) {
++					this._options.onPenButton?.();
++				}
++			};
++			const onContextMenu = (event) => {
++				if (this._pen.contextMenuFromBarrel(event.pointerType)) {
++					event.preventDefault();
++					event.stopImmediatePropagation();
++				}
++			};
++			win.addEventListener('pointerdown', onPenButton, true);
++			win.addEventListener('pointermove', onPenButton, true);
++			win.addEventListener('contextmenu', onContextMenu, true);
++			this._penButtonListeners = { onPenButton, onContextMenu };
++		}
++		else if (!wanted && this._penButtonListeners) {
++			let { onPenButton, onContextMenu } = this._penButtonListeners;
++			win.removeEventListener('pointerdown', onPenButton, true);
++			win.removeEventListener('pointermove', onPenButton, true);
++			win.removeEventListener('contextmenu', onContextMenu, true);
++			this._penButtonListeners = null;
++		}
++	}
++
++	setTapMark(mode) {
++		this._tapMark = normalizeTapMode(mode);
++		this._tapStart = null;
++	}
++
++	/**
++	 * Lecture Pro: a short, still pen tap with the highlight/underline tool marks the whole line or block under the tip
++	 * (or selects the annotation that already marks it). Returns true when the tap was handled.
++	 */
++	_handleTapMark(event, position) {
++		let tap = this._tapStart;
++		this._tapStart = null;
++		if (!tap || !position || this._tapMark === 'off' || tap.moved) {
++			return false;
++		}
++		if (!['highlight', 'underline'].includes(this._tool.type)) {
++			return false;
++		}
++		if (!isTap({ dx: event.clientX - tap.x, dy: event.clientY - tap.y, dtMs: event.timeStamp - tap.t })) {
++			return false;
++		}
++		let pageIndex = position.pageIndex;
++		let chars = this._pdfPages[pageIndex]?.chars;
++		if (!chars?.length) {
++			return false;
++		}
++		let [x, y] = position.rects[0];
++		let unit = detectUnit(chars, { x, y }, this._tapMark);
++		if (!unit) {
++			return false;
++		}
++		// One range per line of the unit, merged into a single range (the annotation builder treats a second range as
++		// the next page)
++		let ranges = [];
++		for (let segment of unit.segments) {
++			let [range] = getSelectionRanges(
++				this._pdfPages,
++				{ pageIndex, offset: segment.start },
++				{ pageIndex, offset: segment.end + 1 }
++			);
++			if (range && !range.collapsed) {
++				ranges.push(range);
++			}
++		}
++		if (!ranges.length) {
++			return false;
++		}
++		let selectionRange = ranges.length === 1 ? ranges[0] : {
++			...ranges[0],
++			position: { ...ranges[0].position, rects: ranges.flatMap(x => x.position.rects) },
++			text: ranges.map(x => x.text).join(' ')
++		};
++		let annotation = this._getAnnotationFromSelectionRanges([selectionRange], this._tool.type, this._tool.color);
++		if (!annotation) {
++			return false;
++		}
++		annotation.sortIndex = getSortIndex(this._pdfPages, annotation.position);
++		let existing = this._annotations.find(x =>
++			['highlight', 'underline'].includes(x.type)
++			&& x.position?.pageIndex === pageIndex
++			&& coversSameArea(x.position.rects, annotation.position.rects)
++		);
++		if (existing) {
++			this._onSelectAnnotations([existing.id], event);
++			this._openAnnotationPopup();
++		}
++		else {
++			this._onAddAnnotation(annotation);
++		}
++		return true;
++	}
++
+ 	_getAnnotationFromSelectionRanges(selectionRanges, type, color) {
+ 		if (selectionRanges[0].collapsed) {
+ 			return null;
+@@ -3684,7 +3794,11 @@ class PDFView {
+ 					this._onSelectAnnotations([], event);
+ 				}
+ 				if (action.type === 'selectText') {
+-					if (['highlight', 'underline'].includes(this._tool.type)) {
++					if (this._handleTapMark(event, position)) {
++						this._setSelectionRanges();
++						this._render();
++					}
++					else if (['highlight', 'underline'].includes(this._tool.type)) {
+ 						if (this._selectionRanges.length && !this._selectionRanges[0].collapsed) {
+ 							let annotation = this._getAnnotationFromSelectionRanges(this._selectionRanges, this._tool.type, this._tool.color);
+ 							annotation.sortIndex = getSortIndex(this._pdfPages, annotation.position);
+diff --git a/test/common/lecture-actions.test.mjs b/test/common/lecture-actions.test.mjs
+new file mode 100644
+index 0000000..480b344
+--- /dev/null
++++ b/test/common/lecture-actions.test.mjs
+@@ -0,0 +1,47 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { normalizePenAction, resolvePenAction, SIMPLE_PEN_ACTIONS } from '../../src/common/pen-actions.mjs';
++import { hotkeyTarget, MISC_HOTKEY_ACTIONS, matchHotkey, normalizeHotkeyAction, parseHotkeys } from '../../src/common/hotkeys.mjs';
++import { normalizePresets } from '../../src/common/presets.mjs';
++
++const presets = normalizePresets(undefined);
++const base = { presets, defaultId: 'fact', tool: { type: 'pointer' }, previousTool: null, lastHeadingId: null };
++const NEW_ACTIONS = ['undo', 'redo', 'nextPage', 'previousPage'];
++
++test('undo, redo, nextPage and previousPage are part of the action vocabulary', () => {
++	for (const action of NEW_ACTIONS) {
++		assert.ok(SIMPLE_PEN_ACTIONS.includes(action), `pen: ${action}`);
++		assert.ok(MISC_HOTKEY_ACTIONS.includes(action), `hotkey: ${action}`);
++		assert.equal(normalizePenAction(action, presets), action);
++	}
++	assert.equal(normalizePenAction('nextpage', presets), 'none', 'pen actions are case sensitive, unknown becomes none');
++});
++
++test('pen button results', () => {
++	assert.deepEqual(resolvePenAction({ ...base, action: 'undo' }), { type: 'undo' });
++	assert.deepEqual(resolvePenAction({ ...base, action: 'redo' }), { type: 'redo' });
++	assert.deepEqual(resolvePenAction({ ...base, action: 'nextPage' }), { type: 'page', delta: 1 });
++	assert.deepEqual(resolvePenAction({ ...base, action: 'previousPage' }), { type: 'page', delta: -1 });
++});
++
++test('existing actions are unchanged', () => {
++	assert.equal(resolvePenAction({ ...base, action: 'none' }), null);
++	assert.deepEqual(resolvePenAction({ ...base, action: 'penOnly' }), { type: 'penOnly' });
++	assert.equal(resolvePenAction({ ...base, action: 'nextPreset' }).type, 'tool');
++});
++
++test('hotkeys: the new actions can be bound, case-insensitively, and run through the pen action path', () => {
++	assert.equal(normalizeHotkeyAction('Undo', presets), 'undo');
++	assert.equal(normalizeHotkeyAction('NEXTPAGE', presets), 'nextPage');
++	assert.equal(normalizeHotkeyAction('previouspage', presets), 'previousPage');
++	for (const action of NEW_ACTIONS) assert.deepEqual(hotkeyTarget(action, presets), { penAction: action });
++
++	const bindings = parseHotkeys('undo = Ctrl+Z\nredo = Ctrl+Shift+Z\nnextPage = PageDown\npreviousPage = PageUp\nnote = N', presets);
++	assert.equal(bindings.length, 5);
++	const ev = (key, mods = {}) => ({ key, code: `Key${key.toUpperCase()}`, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
++	assert.equal(matchHotkey(bindings, ev('z', { ctrlKey: true })), 'undo');
++	assert.equal(matchHotkey(bindings, ev('Z', { ctrlKey: true, shiftKey: true })), 'redo');
++	assert.equal(matchHotkey(bindings, { key: 'PageDown', code: 'PageDown', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false }), 'nextPage');
++	assert.equal(matchHotkey(bindings, { key: 'PageUp', code: 'PageUp', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false }), 'previousPage');
++	assert.equal(matchHotkey(bindings, ev('n')), 'note');
++});
+diff --git a/test/common/marks.test.mjs b/test/common/marks.test.mjs
+new file mode 100644
+index 0000000..bdd5ae1
+--- /dev/null
++++ b/test/common/marks.test.mjs
+@@ -0,0 +1,56 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { annotationLabel, isCreationPoint, MarkRedoTracker, MISSED_TEXT, redoToastText, toolLabel, undoToastText } from '../../src/common/marks.mjs';
++import { normalizePresets } from '../../src/common/presets.mjs';
++
++const presets = normalizePresets(undefined);
++const highlight = presets.find(p => p.tool === 'highlight');
++const underline = presets.find(p => p.tool === 'underline');
++
++test('isCreationPoint: creations carry no previous annotation, edits and deletions do', () => {
++	const creation = { id: 1, annotations: new Map([['a', undefined]]) };
++	const edit = { id: 2, annotations: new Map([['a', { id: 'a', color: '#fff' }]]) };
++	const mixed = { id: 3, annotations: new Map([['a', undefined], ['b', { id: 'b' }]]) };
++	assert.equal(isCreationPoint(creation), true);
++	assert.equal(isCreationPoint(edit), false);
++	assert.equal(isCreationPoint(mixed), false);
++	assert.equal(isCreationPoint({ id: 4, annotations: new Map() }), false);
++	assert.equal(isCreationPoint(null), false);
++});
++
++test('labels: preset label for presets, tool name otherwise', () => {
++	assert.equal(annotationLabel({ type: highlight.tool, color: highlight.color }, presets), highlight.label);
++	assert.equal(annotationLabel({ type: underline.tool, color: underline.color }, presets), underline.label);
++	assert.equal(annotationLabel({ type: 'note', color: '#ffd400' }, presets), 'Note');
++	assert.equal(annotationLabel(null, presets), '');
++	assert.equal(toolLabel({ type: highlight.tool, color: highlight.color }, presets), highlight.label);
++	assert.equal(toolLabel({ type: 'eraser' }, presets), 'Eraser');
++	assert.equal(toolLabel({ type: 'ink' }, presets), 'Draw');
++	assert.equal(toolLabel({ type: 'pointer' }, presets), 'Select');
++	assert.equal(toolLabel({ type: 'unknown' }, presets), '');
++});
++
++test('toast texts', () => {
++	assert.equal(undoToastText('Fact'), 'Undone: Fact · Redo');
++	assert.equal(redoToastText('Fact'), 'Redone: Fact');
++	assert.equal(undoToastText(''), 'Undone · Redo');
++});
++
++test('the missed note starts with "- " so it exports as a list/task item', () => {
++	assert.equal(MISSED_TEXT, '- [ ] missed');
++	assert.ok(MISSED_TEXT.startsWith('- '));
++});
++
++test('MarkRedoTracker only allows redoing what the mark undo removed, most recent first', () => {
++	const t = new MarkRedoTracker();
++	assert.equal(t.canRedo(7), false);
++	t.recordUndo(7);
++	t.recordUndo(6);
++	assert.equal(t.canRedo(7), false, 'newest undo is point 6');
++	assert.equal(t.canRedo(6), true);
++	t.consume();
++	assert.equal(t.canRedo(7), true);
++	assert.equal(t.canRedo(undefined), false);
++	t.clear();
++	assert.equal(t.canRedo(7), false);
++});
+diff --git a/test/common/preset-bar-props.test.mjs b/test/common/preset-bar-props.test.mjs
+index 930a608..a0f307b 100644
+--- a/test/common/preset-bar-props.test.mjs
++++ b/test/common/preset-bar-props.test.mjs
+@@ -15,3 +15,18 @@ test('preset bar: re-render only for relevant changes', () => {
+ 	assert.equal(presetBarPropsEqual(base, { ...base, readOnly: true }), false);
+ 	assert.equal(presetBarPropsEqual(base, { ...base, position: 'top' }), false);
+ });
++
++test('preset bar: page indicator, missed flag and transient labels trigger a re-render', () => {
++	const base = { tool: { type: 'highlight', color: '#ffd400' }, presets: [], readOnly: false, penExclusive: true, position: 'bottom', extras: true,
++		pageLabel: '12', pageIndex: 11, pagesCount: 48, canPrev: true, canNext: true, missedArmed: false, flash: null, toast: null };
++	assert.equal(presetBarPropsEqual(base, { ...base, onUndo: () => {}, onNextPage: () => {} }), true);
++	assert.equal(presetBarPropsEqual(base, { ...base, pageLabel: '13', pageIndex: 12 }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, pagesCount: 49 }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, canNext: false }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, extras: false }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, missedArmed: true }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, flash: { seq: 1, label: 'H3' } }), false);
++	const toast = { seq: 2, text: 'Undone: Fact · Redo', redo: true };
++	assert.equal(presetBarPropsEqual({ ...base, toast }, { ...base, toast }), true);
++	assert.equal(presetBarPropsEqual({ ...base, toast }, { ...base, toast: { ...toast, seq: 3 } }), false);
++});
+diff --git a/test/common/tap-mark.test.mjs b/test/common/tap-mark.test.mjs
+new file mode 100644
+index 0000000..a7d5074
+--- /dev/null
++++ b/test/common/tap-mark.test.mjs
+@@ -0,0 +1,182 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { coversSameArea, detectUnit, findCharAt, isBulletGlyph, isTap, normalizeTapMode } from '../../src/pdf/lib/tap-mark.mjs';
++
++const H = 10; // character height
++const CW = 6; // character width
++
++// One line of text: words are one character apart (pdf.js emits no space characters)
++function line(text, { x = 50, y = 700 } = {}) {
++	const chars = [];
++	let cx = x;
++	for (const word of text.split(' ')) {
++		for (const c of word) {
++			chars.push({ c, rect: [cx, y, cx + CW, y + H] });
++			cx += CW;
++		}
++		cx += CW;
++	}
++	return chars;
++}
++
++// Pieces on one baseline with explicit x positions: [[text, x], ...]
++const pieces = (list, y) => list.flatMap(([text, x]) => line(text, { x, y }));
++
++function textOf(chars, unit) {
++	return unit.segments.map((seg) => {
++		let out = '';
++		let prev = null;
++		for (let i = seg.start; i <= seg.end; i++) {
++			const ch = chars[i];
++			if (prev && ch.rect[0] - prev.rect[2] > 1) out += ' ';
++			out += ch.c;
++			prev = ch;
++		}
++		return out;
++	}).join(' ');
++}
++
++const at = (chars, i) => ({ x: (chars[i].rect[0] + chars[i].rect[2]) / 2, y: (chars[i].rect[1] + chars[i].rect[3]) / 2 });
++const tapOn = (chars, i, mode) => detectUnit(chars, at(chars, i), mode);
++const indexOfText = (chars, text) => chars.findIndex((c, i) => text.split('').every((t, k) => chars[i + k]?.c === t));
++
++test('mode and tap helpers', () => {
++	assert.equal(normalizeTapMode('line'), 'line');
++	assert.equal(normalizeTapMode('block'), 'block');
++	assert.equal(normalizeTapMode('off'), 'off');
++	assert.equal(normalizeTapMode('paragraph'), 'off');
++	assert.equal(normalizeTapMode(undefined), 'off');
++	assert.equal(isTap({ dx: 3, dy: 4, dtMs: 120 }), true);
++	assert.equal(isTap({ dx: 8, dy: 0, dtMs: 100 }), false, '8 px is already a drag');
++	assert.equal(isTap({ dx: 2, dy: 2, dtMs: 300 }), false, '300 ms is already a press');
++	assert.equal(isTap({ dx: 0, dy: 0, dtMs: 299 }), true);
++});
++
++test('one column: a line is exactly the tapped line', () => {
++	const chars = [...line('First line of text', { y: 700 }), ...line('Second line of text', { y: 688 }), ...line('Third line of text', { y: 676 })];
++	const unit = tapOn(chars, indexOfText(chars, 'Second') + 2, 'line');
++	assert.equal(textOf(chars, unit), 'Second line of text');
++});
++
++test('one column: a block is the whole paragraph and stops at a bigger vertical gap', () => {
++	const chars = [
++		...line('Paragraph A line one', { y: 700 }), ...line('Paragraph A line two', { y: 688 }),
++		...line('Paragraph B line one', { y: 658 }), ...line('Paragraph B line two', { y: 646 }),
++	];
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'two'), 'block')), 'Paragraph A line one Paragraph A line two');
++	const b = tapOn(chars, chars.length - 3, 'block');
++	assert.equal(textOf(chars, b), 'Paragraph B line one Paragraph B line two');
++});
++
++test('two columns (column by column): taps stay in their own column', () => {
++	const left = [...line('Left one', { x: 50, y: 700 }), ...line('Left two', { x: 50, y: 688 })];
++	const right = [...line('Right one', { x: 350, y: 700 }), ...line('Right two', { x: 350, y: 688 })];
++	const chars = [...left, ...right];
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Right'), 'line')), 'Right one');
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Right'), 'block')), 'Right one Right two');
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Left'), 'block')), 'Left one Left two');
++});
++
++test('two columns extracted line by line (what pdf.js produces): lines never merge and blocks follow their own column', () => {
++	const chars = [
++		...line('Left one', { x: 50, y: 700 }), ...line('Right one', { x: 350, y: 700 }),
++		...line('Left two', { x: 50, y: 688 }), ...line('Right two', { x: 350, y: 688 }),
++	];
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Right'), 'line')), 'Right one');
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Left'), 'line')), 'Left one');
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Right'), 'block')), 'Right one Right two');
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Left'), 'block')), 'Left one Left two');
++});
++
++test('interleaved columns with a wrapped bullet in each column', () => {
++	const chars = [
++		...line('• Alpha starts here', { x: 50, y: 700 }), ...line('• Beta starts here', { x: 350, y: 700 }),
++		...line('and wraps down', { x: 62, y: 688 }), ...line('and wraps too', { x: 362, y: 688 }),
++		...line('• Alpha two', { x: 50, y: 676 }), ...line('• Beta two', { x: 350, y: 676 }),
++	];
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'too'), 'block')), 'Beta starts here and wraps too');
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'down'), 'block')), 'Alpha starts here and wraps down');
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'two'), 'block')), 'Alpha two', 'the next bullet in the same column is its own block');
++});
++
++test('big horizontal gap inside one baseline splits the line (table cells, slide columns)', () => {
++	const chars = pieces([['Name', 50], ['Value', 300]], 700);
++	assert.equal(textOf(chars, tapOn(chars, 1, 'line')), 'Name');
++	assert.equal(textOf(chars, tapOn(chars, chars.length - 1, 'line')), 'Value');
++});
++
++test('bullets: a block is one bullet, the glyph is not part of the mark', () => {
++	const chars = [
++		...line('• First point goes here', { x: 50, y: 700 }),
++		...line('and wraps to a second line', { x: 62, y: 688 }),
++		...line('• Second point', { x: 50, y: 676 }),
++		...line('• Third point', { x: 50, y: 664 }),
++	];
++	const wrapped = tapOn(chars, indexOfText(chars, 'wraps'), 'block');
++	assert.equal(textOf(chars, wrapped), 'First point goes here and wraps to a second line');
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Second'), 'block')), 'Second point');
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Third'), 'block')), 'Third point');
++	// tapping the first line of a wrapped bullet gives the whole bullet
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'First'), 'block')), 'First point goes here and wraps to a second line');
++	// line mode on a bullet line leaves the glyph out
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Second'), 'line')), 'Second point');
++});
++
++test('tapping the bullet glyph itself selects the line', () => {
++	const chars = line('• Only point', { y: 700 });
++	const unit = tapOn(chars, 0, 'line');
++	assert.equal(unit.start, 0);
++	assert.equal(textOf(chars, unit), '• Only point');
++});
++
++test('Symbol/Wingdings (private use) and other bullet glyphs end a block like • does', () => {
++	for (const glyph of ['\uF0B7', '\uF0A7', '➢', '▪', '●']) {
++		assert.equal(isBulletGlyph(glyph), true, glyph);
++		const chars = [...line(`${glyph} Alpha item`, { y: 700 }), ...line(`${glyph} Beta item`, { y: 688 })];
++		assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Alpha'), 'block')), 'Alpha item');
++		assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Beta'), 'block')), 'Beta item');
++	}
++	assert.equal(isBulletGlyph('a'), false);
++	assert.equal(isBulletGlyph('-'), false);
++});
++
++test('a heading directly above bullets is its own block', () => {
++	const chars = [...line('Slide title', { y: 712 }), ...line('• First', { y: 700 }), ...line('• Second', { y: 688 })];
++	assert.equal(textOf(chars, tapOn(chars, 2, 'block')), 'Slide title');
++});
++
++test('wrapped bullet followed by a bigger gap and a normal paragraph', () => {
++	const chars = [...line('• Item text', { y: 700 }), ...line('continues here', { x: 62, y: 688 }), ...line('Footnote text', { y: 640 })];
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'continues'), 'block')), 'Item text continues here');
++	assert.equal(textOf(chars, tapOn(chars, indexOfText(chars, 'Footnote'), 'block')), 'Footnote text');
++});
++
++test('no text under the tip: nothing is marked', () => {
++	const chars = pieces([['Name', 50], ['Value', 300]], 700);
++	assert.equal(detectUnit(chars, { x: 175, y: 705 }, 'line'), null, 'in the gutter');
++	assert.equal(detectUnit(chars, { x: 60, y: 500 }, 'line'), null, 'far below the text');
++	assert.equal(detectUnit(chars, { x: 60, y: 705 }, 'off'), null);
++	assert.equal(detectUnit([], { x: 1, y: 1 }, 'line'), null);
++	assert.equal(findCharAt(chars, 60, 705) >= 0, true);
++});
++
++test('rotated text is not detected', () => {
++	const chars = line('Sideways text', { y: 700 }).map(c => ({ ...c, rotation: 90 }));
++	assert.equal(detectUnit(chars, at(chars, 2), 'line'), null);
++});
++
++test('ignorable characters inside a line stay inside the range', () => {
++	const chars = line('Hello world', { y: 700 });
++	chars.splice(5, 0, { c: '\u00AD', ignorable: true, rect: [0, 0, 0, 0] });
++	const unit = tapOn(chars, 1, 'line');
++	assert.equal(unit.start, 0);
++	assert.equal(unit.end, chars.length - 1);
++});
++
++test('coversSameArea: the same line is a match, the line below is not, a block does not match one of its lines', () => {
++	const a = [[50, 700, 200, 710]];
++	assert.equal(coversSameArea(a, [[51, 700, 199, 710]]), true);
++	assert.equal(coversSameArea(a, [[50, 688, 200, 698]]), false);
++	assert.equal(coversSameArea(a, [[50, 676, 200, 710]]), false);
++	assert.equal(coversSameArea([], a), false);
++});
+-- 
+2.43.0
+

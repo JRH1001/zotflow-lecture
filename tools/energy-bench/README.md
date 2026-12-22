@@ -45,3 +45,12 @@ Run each measurement several times; single runs vary by 15 % or more.
   `npm run live:memory` in the ZotFlow repository.
 - Android: Chrome `chrome://inspect` for the Obsidian WebView, and for battery `adb shell dumpsys batterystats` before and
   after a 30-minute reading session with the screen on.
+
+## Functional check of the lecture features
+`lecture-check.mjs` drives the real reader with synthetic pen input on a slide-like PDF (tap to mark, undo/redo, Missed,
+page buttons, bar state, live settings):
+```bash
+python make-slides-pdf.py
+node prepare.mjs lecture        # after building the reader with all patches
+node lecture-check.mjs lecture
+```
