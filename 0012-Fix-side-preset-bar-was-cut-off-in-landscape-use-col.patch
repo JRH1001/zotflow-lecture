@@ -1,0 +1,187 @@
+From fa5edd2c651faefb753fcb47a6a0ecbec90c4c77 Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Sat, 26 Dec 2026 23:02:41 +0000
+Subject: [PATCH] Fix: side preset bar was cut off in landscape; use columns
+ when it does not fit
+
+---
+ src/common/bar-fit.mjs                        | 14 +++++
+ src/common/components/preset-bar.js           | 20 ++++++-
+ .../stylesheets/components/_preset-bar.scss   | 59 +++++++++++++++++++
+ test/common/bar-fit.test.mjs                  | 31 ++++++++++
+ 4 files changed, 122 insertions(+), 2 deletions(-)
+ create mode 100644 src/common/bar-fit.mjs
+ create mode 100644 test/common/bar-fit.test.mjs
+
+diff --git a/src/common/bar-fit.mjs b/src/common/bar-fit.mjs
+new file mode 100644
+index 0000000..1fde7c0
+--- /dev/null
++++ b/src/common/bar-fit.mjs
+@@ -0,0 +1,14 @@
++// A side bar (left/right) that is taller than the screen switches to two or three columns instead of cutting buttons
++// off. Pure DOM measuring (test/common/bar-fit.test.mjs); the styles read the data-columns attribute.
++
++export const MAX_COLUMNS = 3;
++
++export function fitColumns(bar, position) {
++	delete bar.dataset.columns;
++	if (position !== 'left' && position !== 'right') {
++		return;
++	}
++	for (let columns = 2; columns <= MAX_COLUMNS && bar.scrollHeight > bar.clientHeight; columns++) {
++		bar.dataset.columns = String(columns);
++	}
++}
+diff --git a/src/common/components/preset-bar.js b/src/common/components/preset-bar.js
+index 6fb9e1e..b80a974 100644
+--- a/src/common/components/preset-bar.js
++++ b/src/common/components/preset-bar.js
+@@ -1,7 +1,8 @@
+-import React, { Fragment, useState } from 'react';
++import React, { Fragment, useLayoutEffect, useRef, useState } from 'react';
+ import cx from 'classnames';
+ import { presetBarPropsEqual, presetForTool } from '../presets.mjs';
+ import { toolLabel } from '../marks.mjs';
++import { fitColumns } from '../bar-fit.mjs';
+ 
+ // Arrow that points to the screen edge the bar sits at (open) / away from it (closed)
+ const COLLAPSE_GLYPHS = {
+@@ -38,6 +39,21 @@ function PresetBar({
+ 	onChangeTool, onSetPenExclusive, onUndo, onRedo, onToggleMissed, onPrevPage, onNextPage
+ }) {
+ 	let [collapsed, setCollapsed] = useState(false);
++	let barRef = useRef(null);
++	let hasPages = pagesCount > 0;
++	// A side bar uses as many columns as it needs to fit the screen (landscape tablets). Measured only when its contents
++	// or the window change.
++	useLayoutEffect(() => {
++		let bar = barRef.current;
++		if (!bar) {
++			return undefined;
++		}
++		let fit = () => fitColumns(bar, position);
++		fit();
++		let win = bar.ownerDocument.defaultView;
++		win.addEventListener('resize', fit);
++		return () => win.removeEventListener('resize', fit);
++	}, [position, collapsed, hidden, toolbarHidden, readOnly, hasPages]);
+ 	if (readOnly) {
+ 		return null;
+ 	}
+@@ -83,7 +99,7 @@ function PresetBar({
+ 
+ 	return (
+ 		<Fragment>
+-			<div className={cx('preset-bar', `pos-${position}`, { collapsed })} role="toolbar" aria-label="Annotation presets">
++			<div ref={barRef} className={cx('preset-bar', `pos-${position}`, { collapsed })} data-toolbar={toolbarHidden ? 'hidden' : undefined} role="toolbar" aria-label="Annotation presets">
+ 				<button
+ 					type="button"
+ 					className="preset-collapse"
+diff --git a/src/common/stylesheets/components/_preset-bar.scss b/src/common/stylesheets/components/_preset-bar.scss
+index f0110c8..a8926ba 100644
+--- a/src/common/stylesheets/components/_preset-bar.scss
++++ b/src/common/stylesheets/components/_preset-bar.scss
+@@ -264,3 +264,62 @@ body.lecture-toolbar-hidden {
+ 		top: 0 !important;
+ 	}
+ }
++
++// Side bars: never centre the content past the edge (what overflows at the top cannot even be scrolled to), sit in the
++// space below the toolbar, and go into columns when one column is too tall (data-columns, see bar-fit.mjs)
++.preset-bar {
++	&.pos-left,
++	&.pos-right {
++		box-sizing: border-box;
++		justify-content: flex-start;
++		top: calc(50% + 20px); // centred below the 41px toolbar
++		max-height: calc(100% - 57px);
++
++		&[data-toolbar='hidden'] {
++			top: 50%;
++			max-height: calc(100% - 16px);
++		}
++
++		> * {
++			flex-shrink: 0;
++		}
++
++		&[data-columns] {
++			display: grid;
++			grid-auto-flow: row dense;
++			align-content: start;
++			justify-content: center;
++			gap: 4px;
++
++			.preset-group {
++				display: contents;
++			}
++
++			.preset-collapse,
++			.toolbar-switch {
++				grid-column: 1 / -1;
++				justify-self: stretch;
++			}
++
++			// page buttons and "12 / 48" stay together in one row
++			.preset-group.preset-pages {
++				display: flex;
++				flex-direction: row;
++				justify-content: center;
++				grid-column: 1 / -1;
++
++				.preset-page {
++					min-width: 52px;
++				}
++			}
++		}
++
++		&[data-columns='2'] {
++			grid-template-columns: repeat(2, minmax(44px, max-content));
++		}
++
++		&[data-columns='3'] {
++			grid-template-columns: repeat(3, minmax(44px, max-content));
++		}
++	}
++}
+diff --git a/test/common/bar-fit.test.mjs b/test/common/bar-fit.test.mjs
+new file mode 100644
+index 0000000..d99ec16
+--- /dev/null
++++ b/test/common/bar-fit.test.mjs
+@@ -0,0 +1,31 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { fitColumns } from '../../src/common/bar-fit.mjs';
++
++// a bar whose content height shrinks with the number of columns
++const bar = (contentHeight, room) => ({
++	dataset: {},
++	clientHeight: room,
++	get scrollHeight() { return Math.max(room, Math.ceil(contentHeight / Number(this.dataset.columns || 1))); },
++});
++
++test('one column when everything fits', () => {
++	const b = bar(500, 600);
++	fitColumns(b, 'right');
++	assert.equal(b.dataset.columns, undefined);
++});
++
++test('two or three columns when it would be cut off, never more than three', () => {
++	for (const [content, expected] of [[1000, '2'], [1500, '3'], [4000, '3']]) {
++		const b = bar(content, 600);
++		fitColumns(b, 'left');
++		assert.equal(b.dataset.columns, expected, String(content));
++	}
++});
++
++test('top and bottom bars are left alone, and a stale column count is removed', () => {
++	const b = bar(2000, 600);
++	b.dataset.columns = '3';
++	fitColumns(b, 'bottom');
++	assert.equal(b.dataset.columns, undefined);
++});
+-- 
+2.43.0
+
