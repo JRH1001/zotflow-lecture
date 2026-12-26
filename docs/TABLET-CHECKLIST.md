@@ -13,6 +13,11 @@ Things that could not be verified without the device. Do these after installing 
 - [ ] After updating the source note, check how the missed note looks in Obsidian (and whether your Lecture Pro export turns it into a task).
 - [ ] Change the pen side button action while a PDF is open: it takes effect without restarting.
 
+- [ ] Tap D, then ?, then F in the bar (same kind of mark, different colors): the frame always moves to the tapped button.
+- [ ] Switch a few buttons off under *Preset bar buttons*: they disappear from the open PDF at once, and Next preset skips hidden presets.
+
+- [ ] Tap *Toolbar* in the bar: the top toolbar disappears without a gap, pen marks still land exactly, and tapping again brings it back.
+
 ## Existing behaviour
 - [ ] Palm on the screen while writing: no marks, no scrolling.
 - [ ] Switch to another tab for more than a few seconds and back: pages render again.

@@ -1,0 +1,244 @@
+From 9edf8682f7224cb86f67ee49587128fc12bda919 Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Fri, 25 Dec 2026 12:01:53 +0000
+Subject: [PATCH] Lecture Pro: hide the top toolbar (setting, hotkey, pen
+ button, bar button)
+
+---
+ src/common/components/preset-bar.js           | 13 ++++++++--
+ src/common/components/reader-ui.js            |  2 ++
+ src/common/hotkeys.mjs                        |  2 +-
+ src/common/pen-actions.mjs                    |  5 +++-
+ src/common/presets.mjs                        |  3 ++-
+ src/common/reader.js                          | 24 ++++++++++++++++++-
+ .../stylesheets/components/_preset-bar.scss   | 15 ++++++++++++
+ test/common/lecture-actions.test.mjs          |  3 ++-
+ 8 files changed, 60 insertions(+), 7 deletions(-)
+
+diff --git a/src/common/components/preset-bar.js b/src/common/components/preset-bar.js
+index 1b99568..6fb9e1e 100644
+--- a/src/common/components/preset-bar.js
++++ b/src/common/components/preset-bar.js
+@@ -31,10 +31,10 @@ function Transient({ item, className, onClick }) {
+ // Lecture Pro: floating bar with one-tap annotation presets (heading, title, fact, bold, ...), the note/image/draw
+ // tools and the "pen only" switch (pen annotates, finger scrolls). Hidden in read-only mode.
+ // Also: page buttons with a "12 / 48" indicator, undo/redo of the last mark and the "Missed" flag. Every button can be
+-// hidden in the settings (`hidden`: preset ids and 'note', 'image', 'draw', 'pages', 'undo', 'missed', 'penOnly').
++// hidden in the settings (`hidden`: preset ids and 'note', 'image', 'draw', 'pages', 'undo', 'missed', 'penOnly', 'toolbar').
+ function PresetBar({
+ 	tool, presets, readOnly, penExclusive, position = 'bottom', hidden = [],
+-	pageLabel, pageIndex = 0, pagesCount = 0, canPrev, canNext, missedArmed, flash, toast,
++	pageLabel, pageIndex = 0, pagesCount = 0, canPrev, canNext, missedArmed, flash, toast, toolbarHidden, onToggleToolbar,
+ 	onChangeTool, onSetPenExclusive, onUndo, onRedo, onToggleMissed, onPrevPage, onNextPage
+ }) {
+ 	let [collapsed, setCollapsed] = useState(false);
+@@ -101,6 +101,15 @@ function PresetBar({
+ 				)}
+ 				{!collapsed && (
+ 					<Fragment>
++						{shown('toolbar') && (
++							<button
++								type="button"
++								className="preset toolbar-switch"
++								title={toolbarHidden ? 'Show the top toolbar' : 'Hide the top toolbar'}
++								aria-pressed={!toolbarHidden}
++								onClick={onToggleToolbar}
++							>Toolbar</button>
++						)}
+ 						{shown('pages') && (
+ 							<div className="preset-group preset-pages">
+ 								{iconButton('◀', 'Previous page', onPrevPage, !canPrev)}
+diff --git a/src/common/components/reader-ui.js b/src/common/components/reader-ui.js
+index 8edf328..6e26efb 100644
+--- a/src/common/components/reader-ui.js
++++ b/src/common/components/reader-ui.js
+@@ -314,6 +314,8 @@ const ReaderUI = React.forwardRef((props, ref) => {
+ 						canPrev={viewStats.canNavigateToPreviousPage}
+ 						canNext={viewStats.canNavigateToNextPage}
+ 						missedArmed={state.missedArmed}
++						toolbarHidden={state.toolbarHidden}
++						onToggleToolbar={props.onToggleToolbar}
+ 						flash={state.presetFlash}
+ 						toast={state.markToast}
+ 						onChangeTool={props.onChangeTool}
+diff --git a/src/common/hotkeys.mjs b/src/common/hotkeys.mjs
+index 744ade0..1faa243 100644
+--- a/src/common/hotkeys.mjs
++++ b/src/common/hotkeys.mjs
+@@ -7,7 +7,7 @@ import { presetById } from './presets.mjs';
+ 
+ /** Tool hotkeys; every preset id (h1, h2, ..., fact, bold, ...) and the pen-button actions below work as well. */
+ export const TOOL_HOTKEY_ACTIONS = ['note', 'image', 'text', 'draw', 'eraser', 'pointer'];
+-export const MISC_HOTKEY_ACTIONS = ['penOnly', 'nextPreset', 'previousPreset', 'defaultPreset', 'lastHeading', 'undo', 'redo', 'nextPage', 'previousPage'];
++export const MISC_HOTKEY_ACTIONS = ['penOnly', 'nextPreset', 'previousPreset', 'defaultPreset', 'lastHeading', 'undo', 'redo', 'nextPage', 'previousPage', 'toggleToolbar'];
+ 
+ const MODIFIERS = { ctrl: 'ctrl', control: 'ctrl', alt: 'alt', option: 'alt', shift: 'shift', cmd: 'meta', meta: 'meta', command: 'meta' };
+ 
+diff --git a/src/common/pen-actions.mjs b/src/common/pen-actions.mjs
+index 1257d9d..58614f1 100644
+--- a/src/common/pen-actions.mjs
++++ b/src/common/pen-actions.mjs
+@@ -2,7 +2,7 @@
+ 
+ import { lastHeadingPreset, presetById, presetForTool } from './presets.mjs';
+ 
+-export const SIMPLE_PEN_ACTIONS = ['none', 'nextPreset', 'previousPreset', 'defaultPreset', 'lastHeading', 'eraser', 'pointer', 'penOnly', 'undo', 'redo', 'nextPage', 'previousPage'];
++export const SIMPLE_PEN_ACTIONS = ['none', 'nextPreset', 'previousPreset', 'defaultPreset', 'lastHeading', 'eraser', 'pointer', 'penOnly', 'undo', 'redo', 'nextPage', 'previousPage', 'toggleToolbar'];
+ 
+ /** 'preset:<id>' selects a specific preset. Unknown values become 'none'. */
+ export function normalizePenAction(action, presets) {
+@@ -35,6 +35,9 @@ export function resolvePenAction({ action, presets, defaultId, tool, previousToo
+ 			return { type: 'penOnly' };
+ 
+ 		// Undo/redo of the last mark and page turning: reader.js executes these
++		case 'toggleToolbar':
++			return { type: 'toggleToolbar' };
++
+ 		case 'undo':
+ 			return { type: 'undo' };
+ 
+diff --git a/src/common/presets.mjs b/src/common/presets.mjs
+index 2d09a9f..e821574 100644
+--- a/src/common/presets.mjs
++++ b/src/common/presets.mjs
+@@ -45,7 +45,7 @@ export function normalizePresets(input) {
+ export const presetById = (presets, id) => presets.find((p) => p.id === id);
+ 
+ /** Bar buttons besides the presets that can be hidden (presets are hidden by their id). */
+-export const BAR_ITEMS = ['note', 'image', 'draw', 'pages', 'undo', 'missed', 'penOnly'];
++export const BAR_ITEMS = ['note', 'image', 'draw', 'pages', 'undo', 'missed', 'penOnly', 'toolbar'];
+ 
+ /** The hidden bar items from the setting: an array or a comma-separated string. */
+ export function normalizeBarHidden(value) {
+@@ -79,6 +79,7 @@ export function presetBarPropsEqual(prev, next) {
+ 		&& prev.penExclusive === next.penExclusive
+ 		&& prev.position === next.position
+ 		&& prev.hidden === next.hidden
++		&& prev.toolbarHidden === next.toolbarHidden
+ 		&& prev.pageLabel === next.pageLabel
+ 		&& prev.pageIndex === next.pageIndex
+ 		&& prev.pagesCount === next.pagesCount
+diff --git a/src/common/reader.js b/src/common/reader.js
+index 64162b6..74b2fb6 100644
+--- a/src/common/reader.js
++++ b/src/common/reader.js
+@@ -288,6 +288,7 @@ class Reader {
+ 			presetFlash: null,
+ 			markToast: null,
+ 			missedArmed: false,
++			toolbarHidden: !!options.toolbarHidden,
+ 			presets: normalizePresets(options.presets),
+ 			defaultPresetId: options.defaultPresetId ?? DEFAULT_PRESET_ID,
+ 			autoReturnPreset: options.autoReturnPreset ?? false,
+@@ -452,6 +453,7 @@ class Reader {
+ 						onUndoMark={this.undoMark.bind(this)}
+ 						onRedoMark={this.redoMark.bind(this)}
+ 						onToggleMissed={this.toggleMissed.bind(this)}
++						onToggleToolbar={this.toggleToolbar.bind(this)}
+ 						onSetPenExclusive={this.setPenExclusive.bind(this)}
+ 						onToggleAppearancePopup={this.toggleAppearancePopup.bind(this)}
+ 						enableReadAloud={this._enableReadAloud}
+@@ -881,6 +883,11 @@ class Reader {
+ 			}
+ 		}
+ 
++		// Lecture Pro: the top toolbar can be hidden; the styles move the content up
++		if (init || this._state.toolbarHidden !== previousState.toolbarHidden) {
++			document.body.classList.toggle('lecture-toolbar-hidden', !!this._state.toolbarHidden);
++		}
++
+ 		if (init || this._state.sidebarOpen !== previousState.sidebarOpen) {
+ 			document.body.classList.toggle('sidebar-open', this._state.sidebarOpen);
+ 			this._activePrimaryView?.setSidebarOpen(this._state.sidebarOpen);
+@@ -1091,6 +1098,10 @@ class Reader {
+ 			this.setPenExclusive(!this._state.penExclusive);
+ 			return;
+ 		}
++		if (result.type === 'toggleToolbar') {
++			this.toggleToolbar();
++			return;
++		}
+ 		if (result.type === 'undo') {
+ 			this.undoMark();
+ 			return;
+@@ -1210,6 +1221,14 @@ class Reader {
+ 		this.setTool(back);
+ 	}
+ 
++	setToolbarHidden(hidden) {
++		this._updateState({ toolbarHidden: !!hidden });
++	}
++
++	toggleToolbar() {
++		this.setToolbarHidden(!this._state.toolbarHidden);
++	}
++
+ 	// Lecture Pro: which buttons the preset bar leaves out
+ 	setBarHidden(barHidden) {
+ 		this._updateState({ barHidden: normalizeBarHidden(barHidden) });
+@@ -1246,7 +1265,7 @@ class Reader {
+ 	/**
+ 	 * Lecture Pro: apply changed settings to the running reader, no restart needed. Only the keys that are present are
+ 	 * applied: presetBar, presetBarPosition, barHidden, autoReturnPreset, penExclusive, penButtonAction, hotkeys,
+-	 * drawColor, drawSize, tapMark.
++	 * drawColor, drawSize, tapMark, toolbarHidden.
+ 	 */
+ 	updateLectureOptions(options = {}) {
+ 		if ('presetBar' in options) {
+@@ -1255,6 +1274,9 @@ class Reader {
+ 		if ('presetBarPosition' in options) {
+ 			this.setPresetBarPosition(options.presetBarPosition);
+ 		}
++		if ('toolbarHidden' in options) {
++			this.setToolbarHidden(options.toolbarHidden);
++		}
+ 		if ('barHidden' in options) {
+ 			this.setBarHidden(options.barHidden);
+ 		}
+diff --git a/src/common/stylesheets/components/_preset-bar.scss b/src/common/stylesheets/components/_preset-bar.scss
+index 9f0d878..f0110c8 100644
+--- a/src/common/stylesheets/components/_preset-bar.scss
++++ b/src/common/stylesheets/components/_preset-bar.scss
+@@ -249,3 +249,18 @@ button.preset-transient {
+ 		}
+ 	}
+ }
++
++// Lecture Pro: top toolbar hidden (setting, hotkey, pen button or the bar's "Toolbar" button); content moves up
++body.lecture-toolbar-hidden {
++	.toolbar {
++		display: none !important;
++	}
++
++	#sidebarContainer,
++	#split-view,
++	.split-view,
++	.sidebar-resizer,
++	#zf-sidebar-backdrop {
++		top: 0 !important;
++	}
++}
+diff --git a/test/common/lecture-actions.test.mjs b/test/common/lecture-actions.test.mjs
+index 480b344..2dacbc2 100644
+--- a/test/common/lecture-actions.test.mjs
++++ b/test/common/lecture-actions.test.mjs
+@@ -6,7 +6,7 @@ import { normalizePresets } from '../../src/common/presets.mjs';
+ 
+ const presets = normalizePresets(undefined);
+ const base = { presets, defaultId: 'fact', tool: { type: 'pointer' }, previousTool: null, lastHeadingId: null };
+-const NEW_ACTIONS = ['undo', 'redo', 'nextPage', 'previousPage'];
++const NEW_ACTIONS = ['undo', 'redo', 'nextPage', 'previousPage', 'toggleToolbar'];
+ 
+ test('undo, redo, nextPage and previousPage are part of the action vocabulary', () => {
+ 	for (const action of NEW_ACTIONS) {
+@@ -19,6 +19,7 @@ test('undo, redo, nextPage and previousPage are part of the action vocabulary',
+ 
+ test('pen button results', () => {
+ 	assert.deepEqual(resolvePenAction({ ...base, action: 'undo' }), { type: 'undo' });
++	assert.deepEqual(resolvePenAction({ ...base, action: 'toggleToolbar' }), { type: 'toggleToolbar' });
+ 	assert.deepEqual(resolvePenAction({ ...base, action: 'redo' }), { type: 'redo' });
+ 	assert.deepEqual(resolvePenAction({ ...base, action: 'nextPage' }), { type: 'page', delta: 1 });
+ 	assert.deepEqual(resolvePenAction({ ...base, action: 'previousPage' }), { type: 'page', delta: -1 });
+-- 
+2.43.0
+

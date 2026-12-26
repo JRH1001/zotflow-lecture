@@ -55,7 +55,7 @@ jobs:
 
       - name: Test the host side (tab visibility, lecture settings and live apply)
         working-directory: zotflow
-        run: npx vitest run tests/unit/host-visibility.test.ts tests/unit/lecture-options.test.ts
+        run: npx vitest run tests/unit/host-visibility.test.ts tests/unit/lecture-options.test.ts tests/unit/bar-items.test.ts
 
       - name: Package
         run: |

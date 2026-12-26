@@ -159,10 +159,30 @@ check('the label disappears after about one second', !b.flash);
 await R(() => window.H.win().document.querySelector('.preset-collapse').click());
 
 // ---- #5 live settings --------------------------------------------------------------------------
-await R(() => window.H.win()._reader.updateLectureOptions({ presetBarPosition: 'top', barExtras: false }));
+await R(() => window.H.win()._reader.updateLectureOptions({ presetBarPosition: 'top', barHidden: 'pages,undo' }));
 await sleep(200); b = await bar();
-check('live: bar position and extras', /pos-top/.test(b.pos) && !b.pages && !b.buttons.includes('Undo the last mark'), b.pos);
-await R(() => window.H.win()._reader.updateLectureOptions({ presetBarPosition: 'bottom', barExtras: true })); await sleep(200);
+check('live: bar position and hidden items', /pos-top/.test(b.pos) && !b.pages && !b.buttons.includes('Undo the last mark'), b.pos);
+await R(() => window.H.win()._reader.updateLectureOptions({ presetBarPosition: 'bottom', barHidden: '' })); await sleep(200);
+
+// the selection frame must follow every tap, also between presets of the same kind (different color only)
+const press = (label) => R((label) => [...window.H.win().document.querySelectorAll('.preset-bar .preset')].find(x => x.textContent === label).click(), label);
+const framed = () => R(() => [...window.H.win().document.querySelectorAll('.preset-bar .preset.active:not(.pen-switch)')].map(x => x.textContent).join(','));
+const seen = [];
+for (const label of ['F', 'D', '?', 'F', 'H1', 'H4', 'H2']) { await press(label); await sleep(300); seen.push(await framed()); }
+check('selection frame follows the tapped preset', seen.join(' ') === 'F D ? F H1 H4 H2', seen.join(' '));
+await R(() => { const r = window.H.win()._reader; const p = r._state.presets.find(x => x.id === 'definition'); r.setTool({ type: p.tool, color: p.color }); }); await sleep(300);
+check('selection frame follows a tool change made outside the bar', (await framed()) === 'D', await framed());
+
+const labels = () => R(() => [...window.H.win().document.querySelectorAll('.preset-bar .preset')].map(x => x.textContent));
+await R(() => window.H.win()._reader.updateLectureOptions({ barHidden: 'h4,definition,image,missed,penOnly' })); await sleep(300);
+const rest = await labels();
+check('hidden buttons disappear, the others stay', ['H4', 'D', 'Image', 'Missed', 'Pen only'].every(x => !rest.includes(x)) && ['H3', 'F', 'Note', 'Draw', '↶'].every(x => rest.includes(x)), rest.join(' '));
+await press('E'); await sleep(200);
+await R(() => window.H.win()._reader.updateLectureOptions({ penButtonAction: 'nextPreset' }));
+await R(() => window.H.win()._reader.handlePenButton()); await sleep(300);
+check('next preset skips a hidden preset', (await framed()) === '?', await framed());
+await R(() => window.H.win()._reader.updateLectureOptions({ barHidden: '' })); await sleep(200);
+check('switching them on again brings them back', (await labels()).includes('D') && (await labels()).includes('H4'));
 await R(() => window.H.win()._reader.updateLectureOptions({ penButtonAction: 'none' })); await sleep(100);
 check('live: pen button listeners are removed when the action is none', await R(() => window.H.win()._reader._primaryView._penButtonListeners === null));
 await R(() => window.H.win()._reader.updateLectureOptions({ penButtonAction: 'nextPreset' })); await sleep(100);
@@ -170,6 +190,32 @@ check('live: and registered again', await R(() => window.H.win()._reader._primar
 await R(() => window.H.win()._reader.updateLectureOptions({ hotkeys: 'undo = Ctrl+Z\nnextPage = PageDown', drawColor: '#ff0000', drawSize: 6, tapMark: 'block' })); await sleep(100);
 const live = await R(() => { const r = window.H.win()._reader; return { hk: r._hotkeys.length, ink: r._tools.ink.color + '/' + r._tools.ink.size, tm: r._primaryView._tapMark }; });
 check('live: hotkeys, draw pencil and tap mode', live.hk === 2 && live.ink === '#ff0000/6' && live.tm === 'block', JSON.stringify(live));
+
+// ---- hide the top toolbar ----------------------------------------------------------------------
+const layout = () => R(() => { const d = window.H.win().document; const v = d.querySelector('#split-view, .split-view').getBoundingClientRect(); const sb = d.querySelector('#sidebarContainer');
+	return { toolbar: getComputedStyle(d.querySelector('.toolbar')).display, top: Math.round(v.top), height: Math.round(v.height), sidebarTop: sb ? Math.round(sb.getBoundingClientRect().top) : null }; });
+await gotoPage(0);
+const L0 = await layout();
+await press('Toolbar'); await sleep(900);
+const L1 = await layout();
+check('"Toolbar" button hides the top toolbar and the page moves up', L1.toolbar === 'none' && L1.top === 0 && L1.height === L0.height + L0.top, JSON.stringify([L0, L1]));
+await R(() => window.H.win()._reader.updateLectureOptions({ tapMark: 'line' })); await setHighlight(1); await sleep(200);
+ids = await idsNow();
+await penTap(await pointOf('Thermodynamics', 0, 3));
+added = await addedSince(ids);
+check('pen input still hits the right line while the toolbar is hidden', added.length === 1 && norm(added[0].text) === 'Thermodynamics: first law', added.map(x => norm(x.text)).join(' | '));
+await R(() => window.H.win()._reader.toggleSidebar(true)); await sleep(700);
+check('the open sidebar also starts at the top', (await layout()).sidebarTop === 0, JSON.stringify(await layout()));
+await R(() => window.H.win()._reader.updateLectureOptions({ penButtonAction: 'toggleToolbar' }));
+await R(() => window.H.win()._reader.handlePenButton()); await sleep(900);
+const L2 = await layout();
+check('the side button action brings it back', L2.toolbar !== 'none' && L2.top === L0.top, JSON.stringify(L2));
+await R(() => window.H.win()._reader.updateLectureOptions({ toolbarHidden: true })); await sleep(500);
+check('live setting hides it', (await layout()).toolbar === 'none');
+await R(() => window.H.close()); await sleep(500);
+await openReader(page, variant, { ...READER_OPTS, toolbarHidden: true }, pdf); await sleep(1000);
+const L3 = await layout();
+check('a reader opened with the setting starts without the toolbar', L3.toolbar === 'none' && L3.top === 0, JSON.stringify(L3));
 
 console.log(failed ? `\n${failed} CHECK(S) FAILED` : '\nALL CHECKS PASSED');
 await browser.close(); server.close();

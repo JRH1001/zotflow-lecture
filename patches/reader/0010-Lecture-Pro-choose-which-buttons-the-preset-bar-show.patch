@@ -1,0 +1,295 @@
+From c73dfa501efd618dd9babd3342d553cdf3bcc0f8 Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Thu, 24 Dec 2026 10:55:11 +0000
+Subject: [PATCH 10/10] Lecture Pro: choose which buttons the preset bar shows
+
+---
+ src/common/components/preset-bar.js   | 64 ++++++++++++++++-----------
+ src/common/components/reader-ui.js    |  2 +-
+ src/common/presets.mjs                | 18 +++++++-
+ src/common/reader.js                  | 20 +++++----
+ test/common/bar-items.test.mjs        | 30 +++++++++++++
+ test/common/preset-bar-props.test.mjs |  4 +-
+ 6 files changed, 98 insertions(+), 40 deletions(-)
+ create mode 100644 test/common/bar-items.test.mjs
+
+diff --git a/src/common/components/preset-bar.js b/src/common/components/preset-bar.js
+index e2674ab..1b99568 100644
+--- a/src/common/components/preset-bar.js
++++ b/src/common/components/preset-bar.js
+@@ -30,9 +30,10 @@ function Transient({ item, className, onClick }) {
+ 
+ // Lecture Pro: floating bar with one-tap annotation presets (heading, title, fact, bold, ...), the note/image/draw
+ // tools and the "pen only" switch (pen annotates, finger scrolls). Hidden in read-only mode.
+-// Optional extras: page buttons with a "12 / 48" indicator, undo/redo of the last mark and the "Missed" flag.
++// Also: page buttons with a "12 / 48" indicator, undo/redo of the last mark and the "Missed" flag. Every button can be
++// hidden in the settings (`hidden`: preset ids and 'note', 'image', 'draw', 'pages', 'undo', 'missed', 'penOnly').
+ function PresetBar({
+-	tool, presets, readOnly, penExclusive, position = 'bottom', extras = true,
++	tool, presets, readOnly, penExclusive, position = 'bottom', hidden = [],
+ 	pageLabel, pageIndex = 0, pagesCount = 0, canPrev, canNext, missedArmed, flash, toast,
+ 	onChangeTool, onSetPenExclusive, onUndo, onRedo, onToggleMissed, onPrevPage, onNextPage
+ }) {
+@@ -42,6 +43,9 @@ function PresetBar({
+ 	}
+ 
+ 	let active = presetForTool(presets, tool);
++	let shown = id => !hidden.includes(id);
++	let highlights = presets.filter(p => p.tool === 'highlight' && shown(p.id));
++	let underlines = presets.filter(p => p.tool === 'underline' && shown(p.id));
+ 
+ 	function presetButton(preset) {
+ 		return (
+@@ -97,40 +101,46 @@ function PresetBar({
+ 				)}
+ 				{!collapsed && (
+ 					<Fragment>
+-						{extras && (
++						{shown('pages') && (
+ 							<div className="preset-group preset-pages">
+ 								{iconButton('◀', 'Previous page', onPrevPage, !canPrev)}
+ 								{pagesCount > 0 && <span className="preset-page">{pageLabel || pageIndex + 1} / {pagesCount}</span>}
+ 								{iconButton('▶', 'Next page', onNextPage, !canNext)}
+ 							</div>
+ 						)}
+-						<div className="preset-group">{presets.filter(p => p.tool === 'highlight').map(presetButton)}</div>
+-						<div className="preset-group">{presets.filter(p => p.tool === 'underline').map(presetButton)}</div>
+-						<div className="preset-group">
+-							{toolButton('note', 'Note', 'Sticky note')}
+-							{toolButton('image', 'Image', 'Image area')}
+-							{toolButton('ink', 'Draw', 'Draw with the pen')}
+-						</div>
+-						{extras && (
++						{highlights.length > 0 && <div className="preset-group">{highlights.map(presetButton)}</div>}
++						{underlines.length > 0 && <div className="preset-group">{underlines.map(presetButton)}</div>}
++						{(shown('note') || shown('image') || shown('draw')) && (
+ 							<div className="preset-group">
+-								{iconButton('↶', 'Undo the last mark', onUndo)}
+-								{iconButton('↷', 'Redo the last undone mark', onRedo)}
+-								<button
+-									type="button"
+-									className={cx('preset', 'missed', { active: missedArmed })}
+-									title="Missed: tap here, then tap the page to leave a “- [ ] missed” note"
+-									aria-pressed={!!missedArmed}
+-									onClick={onToggleMissed}
+-								>Missed</button>
++								{shown('note') && toolButton('note', 'Note', 'Sticky note')}
++								{shown('image') && toolButton('image', 'Image', 'Image area')}
++								{shown('draw') && toolButton('ink', 'Draw', 'Draw with the pen')}
+ 							</div>
+ 						)}
+-						<button
+-							type="button"
+-							className={cx('preset', 'pen-switch', { active: penExclusive })}
+-							title="Pen only: the pen annotates, the finger scrolls and zooms"
+-							aria-pressed={!!penExclusive}
+-							onClick={() => onSetPenExclusive(!penExclusive)}
+-						>Pen only</button>
++						{(shown('undo') || shown('missed')) && (
++							<div className="preset-group">
++								{shown('undo') && iconButton('↶', 'Undo the last mark', onUndo)}
++								{shown('undo') && iconButton('↷', 'Redo the last undone mark', onRedo)}
++								{shown('missed') && (
++									<button
++										type="button"
++										className={cx('preset', 'missed', { active: missedArmed })}
++										title="Missed: tap here, then tap the page to leave a “- [ ] missed” note"
++										aria-pressed={!!missedArmed}
++										onClick={onToggleMissed}
++									>Missed</button>
++								)}
++							</div>
++						)}
++						{shown('penOnly') && (
++							<button
++								type="button"
++								className={cx('preset', 'pen-switch', { active: penExclusive })}
++								title="Pen only: the pen annotates, the finger scrolls and zooms"
++								aria-pressed={!!penExclusive}
++								onClick={() => onSetPenExclusive(!penExclusive)}
++							>Pen only</button>
++						)}
+ 					</Fragment>
+ 				)}
+ 			</div>
+diff --git a/src/common/components/reader-ui.js b/src/common/components/reader-ui.js
+index 7a27c50..8edf328 100644
+--- a/src/common/components/reader-ui.js
++++ b/src/common/components/reader-ui.js
+@@ -307,7 +307,7 @@ const ReaderUI = React.forwardRef((props, ref) => {
+ 						readOnly={state.readOnly}
+ 						penExclusive={state.penExclusive}
+ 						position={state.presetBarPosition}
+-						extras={state.barExtras}
++						hidden={state.barHidden}
+ 						pageLabel={viewStats.pageLabel}
+ 						pageIndex={viewStats.pageIndex || 0}
+ 						pagesCount={viewStats.pagesCount || 0}
+diff --git a/src/common/presets.mjs b/src/common/presets.mjs
+index ca8497a..2d09a9f 100644
+--- a/src/common/presets.mjs
++++ b/src/common/presets.mjs
+@@ -44,6 +44,20 @@ export function normalizePresets(input) {
+ 
+ export const presetById = (presets, id) => presets.find((p) => p.id === id);
+ 
++/** Bar buttons besides the presets that can be hidden (presets are hidden by their id). */
++export const BAR_ITEMS = ['note', 'image', 'draw', 'pages', 'undo', 'missed', 'penOnly'];
++
++/** The hidden bar items from the setting: an array or a comma-separated string. */
++export function normalizeBarHidden(value) {
++	const list = Array.isArray(value) ? value : String(value ?? '').split(',');
++	return [...new Set(list.map(x => String(x).trim()).filter(Boolean))];
++}
++
++/** The presets that have a button in the bar. The side button's next/previous preset only steps through these. */
++export function visiblePresets(presets, hidden) {
++	return presets.filter(preset => !hidden.includes(preset.id));
++}
++
+ /**
+  * The reader changes its tool object in place (setTool assigns color and type to the same object), so a memoized
+  * component would compare that object with itself and miss the change. Hand it a copy of the values instead.
+@@ -55,7 +69,7 @@ export function toolSnapshot(tool) {
+ /**
+  * React.memo comparator for the preset bar. The reader re-renders its whole UI on every state update (scrolling alone
+  * updates view stats once per frame), but the bar only depends on the tool's type and color, the presets, read-only,
+- * pen-only, its position, the optional extras (page indicator, missed flag) and the transient labels. The callbacks are
++ * pen-only, its position, the hidden items, the page indicator, the missed flag and the transient labels. The callbacks are
+  * re-bound by the reader on every render yet always point at the same reader instance, so their identity is
+  * deliberately ignored.
+  */
+@@ -64,7 +78,7 @@ export function presetBarPropsEqual(prev, next) {
+ 		&& prev.readOnly === next.readOnly
+ 		&& prev.penExclusive === next.penExclusive
+ 		&& prev.position === next.position
+-		&& prev.extras === next.extras
++		&& prev.hidden === next.hidden
+ 		&& prev.pageLabel === next.pageLabel
+ 		&& prev.pageIndex === next.pageIndex
+ 		&& prev.pagesCount === next.pagesCount
+diff --git a/src/common/reader.js b/src/common/reader.js
+index ef37e11..64162b6 100644
+--- a/src/common/reader.js
++++ b/src/common/reader.js
+@@ -55,7 +55,7 @@ import { createPositionMapper } from './sdt/create-position-mapper';
+ import { isSDTPosition } from './types';
+ import { normalizePenAction, resolvePenAction } from './pen-actions.mjs';
+ import { hotkeyTarget, parseHotkeys } from './hotkeys.mjs';
+-import { DEFAULT_PRESET_ID, isHeadingPreset, normalizeBarPosition, normalizePresets, presetAfterAnnotation, presetForTool } from './presets.mjs';
++import { DEFAULT_PRESET_ID, isHeadingPreset, normalizeBarPosition, normalizePresets, presetAfterAnnotation, presetForTool, normalizeBarHidden, visiblePresets } from './presets.mjs';
+ import {
+ 	openStructuredDocumentTextPack,
+ 	SDT_PACK_VERSION,
+@@ -284,7 +284,7 @@ class Reader {
+ 			presetBarPosition: normalizeBarPosition(options.presetBarPosition),
+ 			penButtonAction: normalizePenAction(options.penButtonAction, normalizePresets(options.presets)),
+ 			tapMark: normalizeTapMode(options.tapMark),
+-			barExtras: options.barExtras ?? true,
++			barHidden: normalizeBarHidden(options.barHidden),
+ 			presetFlash: null,
+ 			markToast: null,
+ 			missedArmed: false,
+@@ -1075,7 +1075,10 @@ class Reader {
+ 	runPenAction(action) {
+ 		const result = resolvePenAction({
+ 			action,
+-			presets: this._state.presets,
++			// next/previous preset only step through the presets that have a button in the bar
++			presets: action === 'nextPreset' || action === 'previousPreset'
++				? visiblePresets(this._state.presets, this._state.barHidden)
++				: this._state.presets,
+ 			defaultId: this._state.defaultPresetId,
+ 			tool: this._state.tool,
+ 			previousTool: this._previousTool,
+@@ -1207,8 +1210,9 @@ class Reader {
+ 		this.setTool(back);
+ 	}
+ 
+-	setBarExtras(barExtras) {
+-		this._updateState({ barExtras: !!barExtras });
++	// Lecture Pro: which buttons the preset bar leaves out
++	setBarHidden(barHidden) {
++		this._updateState({ barHidden: normalizeBarHidden(barHidden) });
+ 	}
+ 
+ 	// Lecture Pro: what the pen's side button does, applied to the open views (adds/removes their listeners)
+@@ -1241,7 +1245,7 @@ class Reader {
+ 
+ 	/**
+ 	 * Lecture Pro: apply changed settings to the running reader, no restart needed. Only the keys that are present are
+-	 * applied: presetBar, presetBarPosition, barExtras, autoReturnPreset, penExclusive, penButtonAction, hotkeys,
++	 * applied: presetBar, presetBarPosition, barHidden, autoReturnPreset, penExclusive, penButtonAction, hotkeys,
+ 	 * drawColor, drawSize, tapMark.
+ 	 */
+ 	updateLectureOptions(options = {}) {
+@@ -1251,8 +1255,8 @@ class Reader {
+ 		if ('presetBarPosition' in options) {
+ 			this.setPresetBarPosition(options.presetBarPosition);
+ 		}
+-		if ('barExtras' in options) {
+-			this.setBarExtras(options.barExtras);
++		if ('barHidden' in options) {
++			this.setBarHidden(options.barHidden);
+ 		}
+ 		if ('autoReturnPreset' in options) {
+ 			this.setAutoReturnPreset(options.autoReturnPreset);
+diff --git a/test/common/bar-items.test.mjs b/test/common/bar-items.test.mjs
+new file mode 100644
+index 0000000..6149610
+--- /dev/null
++++ b/test/common/bar-items.test.mjs
+@@ -0,0 +1,30 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { BAR_ITEMS, normalizeBarHidden, normalizePresets, visiblePresets } from '../../src/common/presets.mjs';
++import { resolvePenAction } from '../../src/common/pen-actions.mjs';
++
++const presets = normalizePresets(undefined);
++
++test('the hidden list accepts a comma-separated string or an array; nothing is hidden by default', () => {
++	assert.deepEqual(normalizeBarHidden(undefined), []);
++	assert.deepEqual(normalizeBarHidden(''), []);
++	assert.deepEqual(normalizeBarHidden('h4, image ,,h4'), ['h4', 'image']);
++	assert.deepEqual(normalizeBarHidden(['missed', 'missed']), ['missed']);
++	assert.equal(visiblePresets(presets, []).length, presets.length);
++});
++
++test('item ids never collide with preset ids', () => {
++	for (const item of BAR_ITEMS) assert.ok(!presets.some(p => p.id === item), item);
++});
++
++test('next/previous preset step over hidden presets', () => {
++	const shown = visiblePresets(presets, ['bold', 'example']);
++	const fact = presets.find(p => p.id === 'fact');
++	const run = (action, tool) => resolvePenAction({ action, presets: shown, defaultId: 'fact', tool, previousTool: null, lastHeadingId: null });
++	const next = run('nextPreset', { type: fact.tool, color: fact.color });
++	const definition = presets.find(p => p.id === 'definition');
++	assert.deepEqual([next.tool.type, next.tool.color], [definition.tool, definition.color]);
++	// the active preset is hidden (chosen by hotkey): still lands on a visible one
++	const bold = presets.find(p => p.id === 'bold');
++	assert.equal(run('nextPreset', { type: bold.tool, color: bold.color }).type, 'tool');
++});
+diff --git a/test/common/preset-bar-props.test.mjs b/test/common/preset-bar-props.test.mjs
+index 0dd6fe0..5214170 100644
+--- a/test/common/preset-bar-props.test.mjs
++++ b/test/common/preset-bar-props.test.mjs
+@@ -17,13 +17,13 @@ test('preset bar: re-render only for relevant changes', () => {
+ });
+ 
+ test('preset bar: page indicator, missed flag and transient labels trigger a re-render', () => {
+-	const base = { tool: { type: 'highlight', color: '#ffd400' }, presets: [], readOnly: false, penExclusive: true, position: 'bottom', extras: true,
++	const base = { tool: { type: 'highlight', color: '#ffd400' }, presets: [], readOnly: false, penExclusive: true, position: 'bottom', hidden: [],
+ 		pageLabel: '12', pageIndex: 11, pagesCount: 48, canPrev: true, canNext: true, missedArmed: false, flash: null, toast: null };
+ 	assert.equal(presetBarPropsEqual(base, { ...base, onUndo: () => {}, onNextPage: () => {} }), true);
+ 	assert.equal(presetBarPropsEqual(base, { ...base, pageLabel: '13', pageIndex: 12 }), false);
+ 	assert.equal(presetBarPropsEqual(base, { ...base, pagesCount: 49 }), false);
+ 	assert.equal(presetBarPropsEqual(base, { ...base, canNext: false }), false);
+-	assert.equal(presetBarPropsEqual(base, { ...base, extras: false }), false);
++	assert.equal(presetBarPropsEqual(base, { ...base, hidden: ['missed'] }), false);
+ 	assert.equal(presetBarPropsEqual(base, { ...base, missedArmed: true }), false);
+ 	assert.equal(presetBarPropsEqual(base, { ...base, flash: { seq: 1, label: 'H3' } }), false);
+ 	const toast = { seq: 2, text: 'Undone: Fact · Redo', redo: true };
+-- 
+2.43.0
+

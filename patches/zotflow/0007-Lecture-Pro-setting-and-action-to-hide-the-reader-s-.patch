@@ -1,0 +1,181 @@
+From 9bd7a387775f358400c13df0baffb58ddc45c439 Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Fri, 25 Dec 2026 12:05:50 +0000
+Subject: [PATCH] Lecture Pro: setting and action to hide the reader's top
+ toolbar
+
+---
+ src/settings/bar-items.ts               |  1 +
+ src/settings/sections/reader-section.ts | 11 ++++++++++-
+ src/settings/types.ts                   |  4 ++++
+ src/types/zotero-reader.d.ts            |  1 +
+ src/ui/reader/lecture-options.ts        |  3 +++
+ src/ui/reader/local-view.ts             |  1 +
+ src/ui/reader/view.ts                   |  1 +
+ tests/unit/lecture-options.test.ts      |  2 ++
+ 8 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/src/settings/bar-items.ts b/src/settings/bar-items.ts
+index 2d1623c..d1b86d7 100644
+--- a/src/settings/bar-items.ts
++++ b/src/settings/bar-items.ts
+@@ -4,6 +4,7 @@
+  * its other bar items (reader/src/common/presets.mjs).
+  */
+ export const BAR_TOGGLES: readonly { id: string; name: string }[] = [
++    { id: "toolbar", name: "Show/hide toolbar button" },
+     { id: "pages", name: "Page buttons and page number" },
+     { id: "h1", name: "Heading 1 (H1)" },
+     { id: "h2", name: "Heading 2 (H2)" },
+diff --git a/src/settings/sections/reader-section.ts b/src/settings/sections/reader-section.ts
+index 82f6c8a..6b8f828 100644
+--- a/src/settings/sections/reader-section.ts
++++ b/src/settings/sections/reader-section.ts
+@@ -21,6 +21,7 @@ const PEN_BUTTON_ACTIONS: Record<string, string> = {
+     redo: "Redo the last undone mark",
+     nextPage: "Next page",
+     previousPage: "Previous page",
++    toggleToolbar: "Show/hide the top toolbar",
+     "preset:h1": "Preset: Heading 1",
+     "preset:h2": "Preset: Heading 2",
+     "preset:h3": "Preset: Heading 3",
+@@ -138,7 +139,7 @@ export class ReaderSection {
+                     },
+                     {
+                         name: "Custom hotkeys",
+-                        desc: "Lecture Pro Edition. One binding per line, \"<action> = <keys>\", e.g. \"note = N\", \"h3 = Alt+3\" or \"image = Ctrl+Shift+I\". Actions: note, image, draw, text, eraser, pointer, penOnly, undo, redo, nextPage, previousPage, lastHeading, defaultPreset, nextPreset, previousPreset, h1-h4, title, fact, bold, example, definition, question. Lines without keys are ignored. Works while the reader has focus and no text field is being edited. Applies to open readers right away.",
++                        desc: "Lecture Pro Edition. One binding per line, \"<action> = <keys>\", e.g. \"note = N\", \"h3 = Alt+3\" or \"image = Ctrl+Shift+I\". Actions: note, image, draw, text, eraser, pointer, penOnly, undo, redo, nextPage, previousPage, toggleToolbar, lastHeading, defaultPreset, nextPreset, previousPreset, h1-h4, title, fact, bold, example, definition, question. Lines without keys are ignored. Works while the reader has focus and no text field is being edited. Applies to open readers right away.",
+                         control: {
+                             type: "textarea",
+                             key: "readerHotkeys",
+@@ -153,6 +154,14 @@ export class ReaderSection {
+                             key: "readerAutoReturnPreset",
+                         },
+                     },
++                    {
++                        name: "Hide the top toolbar",
++                        desc: "Lecture Pro Edition. Hides the reader's top toolbar (sidebar button, zoom, page number, search, appearance) to give the page more room. Bring it back with the \"Toolbar\" button in the preset bar, or with the toggleToolbar hotkey or pen side button action. Applies to open readers right away.",
++                        control: {
++                            type: "toggle",
++                            key: "readerHideToolbar",
++                        },
++                    },
+                     {
+                         name: "Tap to mark",
+                         desc: "Lecture Pro Edition. With a highlight or underline preset active, a short pen tap (under about 8 px and 300 ms) marks the whole line or block under the pen tip with that preset. Line: one line of text, ending at a wide gap so two columns stay separate. Block: a paragraph or bullet, ending at a bigger vertical gap or at the next bullet. Tapping an already marked line or block selects its annotation instead of marking it again. A pen drag still selects precisely and a finger still selects annotations. Off by default. Applies to open readers right away.",
+diff --git a/src/settings/types.ts b/src/settings/types.ts
+index 36e8a08..f14bf74 100644
+--- a/src/settings/types.ts
++++ b/src/settings/types.ts
+@@ -97,6 +97,8 @@ export interface ZotFlowSettings {
+     readerTapMark: "off" | "line" | "block";
+     /** Lecture Pro Edition: ids of the preset bar buttons that are switched off (see settings/bar-items.ts). */
+     readerBarHidden: string[];
++    /** Lecture Pro Edition: open readers without their top toolbar. */
++    readerHideToolbar: boolean;
+     epubFontFamily: string;
+     /** CSL renderer: default style id (slug or custom style key). */
+     cslDefaultStyleId: string;
+@@ -153,6 +155,7 @@ export const DEFAULT_HOTKEYS = [
+     "redo =",
+     "nextPage =",
+     "previousPage =",
++    "toggleToolbar =",
+     "h1 =",
+     "h2 =",
+     "h3 =",
+@@ -215,6 +218,7 @@ export const DEFAULT_SETTINGS: ZotFlowSettings = {
+     readerAutoReturnPreset: true,
+     readerTapMark: "off",
+     readerBarHidden: [],
++    readerHideToolbar: false,
+     readerDrawColor: "#000000",
+     readerDrawSize: "2",
+     readerHotkeys: DEFAULT_HOTKEYS,
+diff --git a/src/types/zotero-reader.d.ts b/src/types/zotero-reader.d.ts
+index 636705e..6cbc1d8 100644
+--- a/src/types/zotero-reader.d.ts
++++ b/src/types/zotero-reader.d.ts
+@@ -43,6 +43,7 @@ export interface CreateReaderOptions {
+     hotkeys?: string;
+     tapMark?: "off" | "line" | "block";
+     barHidden?: string;
++    toolbarHidden?: boolean;
+     defaultPresetId?: string;
+     presets?: {
+         id: string;
+diff --git a/src/ui/reader/lecture-options.ts b/src/ui/reader/lecture-options.ts
+index b3e8a31..3d10d6c 100644
+--- a/src/ui/reader/lecture-options.ts
++++ b/src/ui/reader/lecture-options.ts
+@@ -13,6 +13,7 @@ export interface LectureOptions {
+     drawSize: number;
+     hotkeys: string;
+     tapMark: string;
++    toolbarHidden: boolean;
+ }
+ 
+ type LectureSettings = Pick<
+@@ -27,6 +28,7 @@ type LectureSettings = Pick<
+     | "readerDrawSize"
+     | "readerHotkeys"
+     | "readerTapMark"
++    | "readerHideToolbar"
+ >;
+ 
+ export function lectureOptions(settings: LectureSettings): LectureOptions {
+@@ -41,6 +43,7 @@ export function lectureOptions(settings: LectureSettings): LectureOptions {
+         drawSize: Number(settings.readerDrawSize) || 2,
+         hotkeys: settings.readerHotkeys,
+         tapMark: settings.readerTapMark,
++        toolbarHidden: settings.readerHideToolbar,
+     };
+ }
+ 
+diff --git a/src/ui/reader/local-view.ts b/src/ui/reader/local-view.ts
+index af0441c..fd70dbf 100644
+--- a/src/ui/reader/local-view.ts
++++ b/src/ui/reader/local-view.ts
+@@ -422,6 +422,7 @@ export class LocalReaderView extends ItemView {
+                     penButtonAction: services.settings.readerPenButtonAction,
+                     autoReturnPreset: services.settings.readerAutoReturnPreset,
+                     tapMark: services.settings.readerTapMark,
++                    toolbarHidden: services.settings.readerHideToolbar,
+                     barHidden: services.settings.readerBarHidden.join(","),
+                     drawColor: services.settings.readerDrawColor,
+                     drawSize: Number(services.settings.readerDrawSize) || 2,
+diff --git a/src/ui/reader/view.ts b/src/ui/reader/view.ts
+index 62998a4..9d6545a 100644
+--- a/src/ui/reader/view.ts
++++ b/src/ui/reader/view.ts
+@@ -543,6 +543,7 @@ export class ZoteroReaderView extends ItemView {
+                 penButtonAction: services.settings.readerPenButtonAction,
+                 autoReturnPreset: services.settings.readerAutoReturnPreset,
+                 tapMark: services.settings.readerTapMark,
++                toolbarHidden: services.settings.readerHideToolbar,
+                 barHidden: services.settings.readerBarHidden.join(","),
+                 drawColor: services.settings.readerDrawColor,
+                 drawSize: Number(services.settings.readerDrawSize) || 2,
+diff --git a/tests/unit/lecture-options.test.ts b/tests/unit/lecture-options.test.ts
+index 95933e1..175faa1 100644
+--- a/tests/unit/lecture-options.test.ts
++++ b/tests/unit/lecture-options.test.ts
+@@ -19,6 +19,7 @@ const settings: Parameters<typeof lectureOptions>[0] = {
+     readerDrawSize: "2",
+     readerHotkeys: "note = N",
+     readerTapMark: "off",
++    readerHideToolbar: false,
+ };
+ 
+ describe("lectureOptions", () => {
+@@ -34,6 +35,7 @@ describe("lectureOptions", () => {
+             drawSize: 2,
+             hotkeys: "note = N",
+             tapMark: "off",
++            toolbarHidden: false,
+         });
+     });
+ 
+-- 
+2.43.0
+

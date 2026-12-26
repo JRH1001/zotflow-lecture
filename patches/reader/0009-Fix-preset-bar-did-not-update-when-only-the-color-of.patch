@@ -1,0 +1,87 @@
+From 3f94634690fae140cf16b6c694c26873896b0ac0 Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Thu, 24 Dec 2026 10:54:30 +0000
+Subject: [PATCH 09/10] Fix: preset bar did not update when only the color of
+ the active tool changed
+
+---
+ src/common/components/reader-ui.js    |  3 ++-
+ src/common/presets.mjs                | 11 ++++++++++-
+ test/common/preset-bar-props.test.mjs | 11 ++++++++++-
+ 3 files changed, 22 insertions(+), 3 deletions(-)
+
+diff --git a/src/common/components/reader-ui.js b/src/common/components/reader-ui.js
+index 3fd6f96..7a27c50 100644
+--- a/src/common/components/reader-ui.js
++++ b/src/common/components/reader-ui.js
+@@ -1,3 +1,4 @@
++import { toolSnapshot } from '../presets.mjs';
+ import React, { Fragment, useState, useRef, useImperativeHandle } from 'react';
+ import { LocalizationProvider, ReactLocalization } from "@fluent/react";
+ import Toolbar from './toolbar';
+@@ -301,7 +302,7 @@ const ReaderUI = React.forwardRef((props, ref) => {
+ 				)}
+ 				{state.presetBar && (
+ 					<PresetBar
+-						tool={state.tool}
++						tool={toolSnapshot(state.tool)}
+ 						presets={state.presets}
+ 						readOnly={state.readOnly}
+ 						penExclusive={state.penExclusive}
+diff --git a/src/common/presets.mjs b/src/common/presets.mjs
+index 6767783..ca8497a 100644
+--- a/src/common/presets.mjs
++++ b/src/common/presets.mjs
+@@ -44,6 +44,14 @@ export function normalizePresets(input) {
+ 
+ export const presetById = (presets, id) => presets.find((p) => p.id === id);
+ 
++/**
++ * The reader changes its tool object in place (setTool assigns color and type to the same object), so a memoized
++ * component would compare that object with itself and miss the change. Hand it a copy of the values instead.
++ */
++export function toolSnapshot(tool) {
++	return { type: tool?.type, color: tool?.color };
++}
++
+ /**
+  * React.memo comparator for the preset bar. The reader re-renders its whole UI on every state update (scrolling alone
+  * updates view stats once per frame), but the bar only depends on the tool's type and color, the presets, read-only,
+@@ -65,7 +73,8 @@ export function presetBarPropsEqual(prev, next) {
+ 		&& prev.missedArmed === next.missedArmed
+ 		&& prev.flash === next.flash
+ 		&& prev.toast === next.toast
+-		&& (prev.tool === next.tool || (prev.tool?.type === next.tool?.type && prev.tool?.color === next.tool?.color));
++		&& prev.tool?.type === next.tool?.type
++		&& prev.tool?.color === next.tool?.color;
+ }
+ 
+ /** The preset the given tool currently corresponds to (same tool type and color), if any. */
+diff --git a/test/common/preset-bar-props.test.mjs b/test/common/preset-bar-props.test.mjs
+index a0f307b..0dd6fe0 100644
+--- a/test/common/preset-bar-props.test.mjs
++++ b/test/common/preset-bar-props.test.mjs
+@@ -1,6 +1,6 @@
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+-import { presetBarPropsEqual } from '../../src/common/presets.mjs';
++import { presetBarPropsEqual, toolSnapshot } from '../../src/common/presets.mjs';
+ 
+ test('preset bar: re-render only for relevant changes', () => {
+ 	const presets = [{ id: 'fact' }];
+@@ -30,3 +30,12 @@ test('preset bar: page indicator, missed flag and transient labels trigger a re-
+ 	assert.equal(presetBarPropsEqual({ ...base, toast }, { ...base, toast }), true);
+ 	assert.equal(presetBarPropsEqual({ ...base, toast }, { ...base, toast: { ...toast, seq: 3 } }), false);
+ });
++
++test('regression: the reader mutates its tool object in place, the bar must still notice a new color', () => {
++	const presets = [];
++	const tool = { type: 'underline', color: '#ffd400' }; // "Fact" is active
++	const before = { tool: toolSnapshot(tool), presets };
++	assert.equal(presetBarPropsEqual(before, { tool: toolSnapshot(tool), presets }), true, 'nothing changed yet');
++	tool.color = '#2ea8e5'; // setTool() switching to "Definition" changes the same object
++	assert.equal(presetBarPropsEqual(before, { tool: toolSnapshot(tool), presets }), false);
++});
+-- 
+2.43.0
+

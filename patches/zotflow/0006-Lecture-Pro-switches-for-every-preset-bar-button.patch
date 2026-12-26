@@ -1,0 +1,411 @@
+From de1e9a738176c2b5b47d03a35c83acefb7593fba Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Thu, 24 Dec 2026 17:40:14 +0000
+Subject: [PATCH] Lecture Pro: switches for every preset bar button
+
+---
+ src/main.ts                             |  7 ++-
+ src/settings/bar-items.ts               | 63 +++++++++++++++++++++++++
+ src/settings/sections/reader-section.ts | 19 ++++----
+ src/settings/settings.ts                | 21 ++++++++-
+ src/settings/types.ts                   | 11 +++--
+ src/types/zotero-reader.d.ts            |  2 +-
+ src/ui/reader/lecture-options.ts        |  7 +--
+ src/ui/reader/local-view.ts             |  2 +-
+ src/ui/reader/view.ts                   |  2 +-
+ tests/unit/bar-items.test.ts            | 41 ++++++++++++++++
+ tests/unit/lecture-options.test.ts      | 14 +++---
+ 11 files changed, 161 insertions(+), 28 deletions(-)
+ create mode 100644 src/settings/bar-items.ts
+ create mode 100644 tests/unit/bar-items.test.ts
+
+diff --git a/src/main.ts b/src/main.ts
+index d443e7a..bbab69f 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -1,3 +1,4 @@
++import { migrateBarExtras } from "settings/bar-items";
+ import {
+     addIcon,
+     Component,
+@@ -652,7 +653,11 @@ export default class ZotFlow extends Plugin {
+         if (raw && "settings" in raw) {
+             // New nested format: { settings, viewStates }
+             const data = raw as Partial<ZotFlowPluginData>;
+-            this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
++            this.settings = {
++                ...DEFAULT_SETTINGS,
++                ...data.settings,
++                ...migrateBarExtras(data.settings),
++            };
+             this.viewStates = { ...(data.viewStates ?? {}) };
+             this.customThemes = data.customThemes ?? [];
+         } else {
+diff --git a/src/settings/bar-items.ts b/src/settings/bar-items.ts
+new file mode 100644
+index 0000000..2d1623c
+--- /dev/null
++++ b/src/settings/bar-items.ts
+@@ -0,0 +1,63 @@
++/**
++ * Lecture Pro: which buttons the preset bar shows. Stored as one list of hidden item ids (`readerBarHidden`); the
++ * settings tab shows one switch per item through virtual `barShow:<id>` keys. Ids are the reader's preset ids plus
++ * its other bar items (reader/src/common/presets.mjs).
++ */
++export const BAR_TOGGLES: readonly { id: string; name: string }[] = [
++    { id: "pages", name: "Page buttons and page number" },
++    { id: "h1", name: "Heading 1 (H1)" },
++    { id: "h2", name: "Heading 2 (H2)" },
++    { id: "h3", name: "Heading 3 (H3)" },
++    { id: "h4", name: "Heading 4 (H4)" },
++    { id: "title", name: "Title (T)" },
++    { id: "fact", name: "Fact (F)" },
++    { id: "bold", name: "Bold (B)" },
++    { id: "example", name: "Example (E)" },
++    { id: "definition", name: "Definition (D)" },
++    { id: "question", name: "Open question (?)" },
++    { id: "note", name: "Sticky note" },
++    { id: "image", name: "Image area" },
++    { id: "draw", name: "Draw" },
++    { id: "undo", name: "Undo and redo" },
++    { id: "missed", name: "Missed" },
++    { id: "penOnly", name: "Pen only switch" },
++];
++
++export type BarShowKey = `barShow:${string}`;
++
++export function barShowKey(id: string): BarShowKey {
++    return `barShow:${id}`;
++}
++
++/** The bar item a settings key stands for, or null if the key is not a bar switch. */
++export function barItemOfKey(key: string): string | null {
++    return BAR_TOGGLES.find((item) => barShowKey(item.id) === key)?.id ?? null;
++}
++
++/** The new hidden list after switching one item on or off. */
++export function withBarItem(
++    hidden: readonly string[],
++    id: string,
++    show: boolean,
++): string[] {
++    const rest = hidden.filter((x) => x !== id);
++    return show ? rest : [...rest, id];
++}
++
++/**
++ * The first Lecture Pro build had a single switch for page buttons, undo/redo and Missed. Someone who turned it off
++ * keeps those hidden.
++ */
++export function migrateBarExtras(saved: object | undefined): {
++    readerBarHidden?: string[];
++} {
++    if (
++        saved &&
++        "readerBarExtras" in saved &&
++        saved.readerBarExtras === false &&
++        !("readerBarHidden" in saved)
++    ) {
++        return { readerBarHidden: ["pages", "undo", "missed"] };
++    }
++    return {};
++}
+diff --git a/src/settings/sections/reader-section.ts b/src/settings/sections/reader-section.ts
+index e2690dd..82f6c8a 100644
+--- a/src/settings/sections/reader-section.ts
++++ b/src/settings/sections/reader-section.ts
+@@ -1,6 +1,8 @@
+ import { services } from "services/services";
+ 
+ import type ZotFlow from "main";
++import { BAR_TOGGLES, barShowKey } from "settings/bar-items";
++
+ import type { SettingDefinitionItem } from "obsidian";
+ import type { SettingKey } from "settings/types";
+ 
+@@ -164,16 +166,17 @@ export class ReaderSection {
+                             },
+                         },
+                     },
+-                    {
+-                        name: "Page buttons, undo/redo and Missed flag in the preset bar",
+-                        desc: "Lecture Pro Edition. Adds ◀ ▶ with a \"12 / 48\" page indicator, undo/redo of the last mark, and a Missed button (tap it, then tap the page: leaves a note with the text \"- [ ] missed\") to the preset bar. Turn off for the compact bar. Applies to open readers right away.",
+-                        control: {
+-                            type: "toggle",
+-                            key: "readerBarExtras",
+-                        },
+-                    },
+                 ],
+             },
++            {
++                type: "group",
++                heading: "Preset bar buttons",
++                items: BAR_TOGGLES.map(({ id, name }) => ({
++                    name,
++                    desc: "Lecture Pro Edition. Show this in the preset bar. A hidden preset still works through its hotkey or side button action, and Next/Previous preset skips it. Applies to open readers right away.",
++                    control: { type: "toggle" as const, key: barShowKey(id) },
++                })),
++            },
+             {
+                 type: "group",
+                 heading: "Appearance",
+diff --git a/src/settings/settings.ts b/src/settings/settings.ts
+index b2c9dbd..2d9033f 100644
+--- a/src/settings/settings.ts
++++ b/src/settings/settings.ts
+@@ -6,11 +6,12 @@ import { CslSection } from "settings/sections/csl-section";
+ import { GeneralSection } from "settings/sections/general-section";
+ import { SyncSection } from "settings/sections/sync-section";
+ import { WebDavSection } from "settings/sections/webdav-section";
++import { barItemOfKey, withBarItem } from "settings/bar-items";
+ import { DEFAULT_SETTINGS } from "settings/types";
+ 
+ import type ZotFlow from "main";
+ import type { SettingDefinitionItem } from "obsidian";
+-import type { SettingKey } from "settings/types";
++import type { SettingKey, ZotFlowSettings } from "settings/types";
+ 
+ /** Obsidian 1.13 declarative settings tab. */
+ export class ZotFlowSettingTab extends PluginSettingTab {
+@@ -67,11 +68,25 @@ export class ZotFlowSettingTab extends PluginSettingTab {
+     }
+ 
+     getControlValue(key: string): unknown {
++        const barItem = barItemOfKey(key);
++        if (barItem) {
++            return !this.plugin.settings.readerBarHidden.includes(barItem);
++        }
+         if (!this.isSettingKey(key)) return undefined;
+         return this.plugin.settings[key];
+     }
+ 
+     async setControlValue(key: string, value: unknown): Promise<void> {
++        const barItem = barItemOfKey(key);
++        if (barItem) {
++            this.plugin.settings.readerBarHidden = withBarItem(
++                this.plugin.settings.readerBarHidden,
++                barItem,
++                value === true,
++            );
++            await this.plugin.saveSettings();
++            return;
++        }
+         if (!this.isSettingKey(key)) {
+             throw new Error(`Unknown ZotFlow setting: ${key}`);
+         }
+@@ -87,7 +102,9 @@ export class ZotFlowSettingTab extends PluginSettingTab {
+         this.update();
+     }
+ 
+-    private isSettingKey(key: string): key is SettingKey {
++    private isSettingKey(
++        key: string,
++    ): key is Extract<keyof ZotFlowSettings, string> {
+         return Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key);
+     }
+ }
+diff --git a/src/settings/types.ts b/src/settings/types.ts
+index 2ff5c13..36e8a08 100644
+--- a/src/settings/types.ts
++++ b/src/settings/types.ts
+@@ -95,8 +95,8 @@ export interface ZotFlowSettings {
+     readerAutoReturnPreset: boolean;
+     /** Lecture Pro Edition: a pen tap marks the line/block under the tip with the active highlight/underline preset. */
+     readerTapMark: "off" | "line" | "block";
+-    /** Lecture Pro Edition: page buttons, undo/redo and the Missed flag in the preset bar. */
+-    readerBarExtras: boolean;
++    /** Lecture Pro Edition: ids of the preset bar buttons that are switched off (see settings/bar-items.ts). */
++    readerBarHidden: string[];
+     epubFontFamily: string;
+     /** CSL renderer: default style id (slug or custom style key). */
+     cslDefaultStyleId: string;
+@@ -107,7 +107,10 @@ export interface ZotFlowSettings {
+ }
+ 
+ /** Top-level key addressable by Obsidian's declarative settings controls. */
+-export type SettingKey = Extract<keyof ZotFlowSettings, string>;
++/** Keys a settings control can use: stored settings, plus the virtual per-button switches of the preset bar. */
++export type SettingKey =
++    | Extract<keyof ZotFlowSettings, string>
++    | `barShow:${string}`;
+ 
+ /** Re-exported so main-thread settings UI can reference the format union. */
+ export type { CslOutputFormat };
+@@ -211,7 +214,7 @@ export const DEFAULT_SETTINGS: ZotFlowSettings = {
+     readerPenButtonAction: "none",
+     readerAutoReturnPreset: true,
+     readerTapMark: "off",
+-    readerBarExtras: true,
++    readerBarHidden: [],
+     readerDrawColor: "#000000",
+     readerDrawSize: "2",
+     readerHotkeys: DEFAULT_HOTKEYS,
+diff --git a/src/types/zotero-reader.d.ts b/src/types/zotero-reader.d.ts
+index 1df1c6c..636705e 100644
+--- a/src/types/zotero-reader.d.ts
++++ b/src/types/zotero-reader.d.ts
+@@ -42,7 +42,7 @@ export interface CreateReaderOptions {
+     drawSize?: number;
+     hotkeys?: string;
+     tapMark?: "off" | "line" | "block";
+-    barExtras?: boolean;
++    barHidden?: string;
+     defaultPresetId?: string;
+     presets?: {
+         id: string;
+diff --git a/src/ui/reader/lecture-options.ts b/src/ui/reader/lecture-options.ts
+index f824835..b3e8a31 100644
+--- a/src/ui/reader/lecture-options.ts
++++ b/src/ui/reader/lecture-options.ts
+@@ -5,7 +5,8 @@ export interface LectureOptions {
+     penExclusive: boolean;
+     presetBar: boolean;
+     presetBarPosition: string;
+-    barExtras: boolean;
++    /** Comma-separated ids of hidden bar buttons (a string, so changes are detected by value). */
++    barHidden: string;
+     penButtonAction: string;
+     autoReturnPreset: boolean;
+     drawColor: string;
+@@ -19,7 +20,7 @@ type LectureSettings = Pick<
+     | "readerPenOnly"
+     | "readerPresetBar"
+     | "readerPresetBarPosition"
+-    | "readerBarExtras"
++    | "readerBarHidden"
+     | "readerPenButtonAction"
+     | "readerAutoReturnPreset"
+     | "readerDrawColor"
+@@ -33,7 +34,7 @@ export function lectureOptions(settings: LectureSettings): LectureOptions {
+         penExclusive: settings.readerPenOnly,
+         presetBar: settings.readerPresetBar,
+         presetBarPosition: settings.readerPresetBarPosition,
+-        barExtras: settings.readerBarExtras,
++        barHidden: settings.readerBarHidden.join(","),
+         penButtonAction: settings.readerPenButtonAction,
+         autoReturnPreset: settings.readerAutoReturnPreset,
+         drawColor: settings.readerDrawColor,
+diff --git a/src/ui/reader/local-view.ts b/src/ui/reader/local-view.ts
+index 2094a77..af0441c 100644
+--- a/src/ui/reader/local-view.ts
++++ b/src/ui/reader/local-view.ts
+@@ -422,7 +422,7 @@ export class LocalReaderView extends ItemView {
+                     penButtonAction: services.settings.readerPenButtonAction,
+                     autoReturnPreset: services.settings.readerAutoReturnPreset,
+                     tapMark: services.settings.readerTapMark,
+-                    barExtras: services.settings.readerBarExtras,
++                    barHidden: services.settings.readerBarHidden.join(","),
+                     drawColor: services.settings.readerDrawColor,
+                     drawSize: Number(services.settings.readerDrawSize) || 2,
+                     hotkeys: services.settings.readerHotkeys,
+diff --git a/src/ui/reader/view.ts b/src/ui/reader/view.ts
+index 78a4969..62998a4 100644
+--- a/src/ui/reader/view.ts
++++ b/src/ui/reader/view.ts
+@@ -543,7 +543,7 @@ export class ZoteroReaderView extends ItemView {
+                 penButtonAction: services.settings.readerPenButtonAction,
+                 autoReturnPreset: services.settings.readerAutoReturnPreset,
+                 tapMark: services.settings.readerTapMark,
+-                barExtras: services.settings.readerBarExtras,
++                barHidden: services.settings.readerBarHidden.join(","),
+                 drawColor: services.settings.readerDrawColor,
+                 drawSize: Number(services.settings.readerDrawSize) || 2,
+                 hotkeys: services.settings.readerHotkeys,
+diff --git a/tests/unit/bar-items.test.ts b/tests/unit/bar-items.test.ts
+new file mode 100644
+index 0000000..d01601a
+--- /dev/null
++++ b/tests/unit/bar-items.test.ts
+@@ -0,0 +1,41 @@
++import { describe, it, expect } from "vitest";
++import { readFileSync } from "node:fs";
++import { resolve } from "node:path";
++import {
++    BAR_TOGGLES,
++    barItemOfKey,
++    barShowKey,
++    migrateBarExtras,
++    withBarItem,
++} from "../../src/settings/bar-items";
++
++describe("preset bar switches", () => {
++    it("has exactly one switch for every preset and bar item of the reader", () => {
++        const source = readFileSync(resolve(__dirname, "../../reader/reader/src/common/presets.mjs"), "utf8");
++        const presetIds = [...source.matchAll(/\{ id: '([a-z0-9]+)', label:/g)].map((m) => m[1] ?? "");
++        const itemList = /BAR_ITEMS = \[([^\]]*)\]/.exec(source)?.[1] ?? "";
++        const items = [...itemList.matchAll(/'([A-Za-z]+)'/g)].map((m) => m[1] ?? "");
++        expect(presetIds).toHaveLength(10);
++        expect(BAR_TOGGLES.map((t) => t.id).sort()).toEqual([...presetIds, ...items].sort());
++    });
++
++    it("recognizes only its own virtual keys", () => {
++        expect(barItemOfKey(barShowKey("h4"))).toBe("h4");
++        expect(barItemOfKey("barShow:nonsense")).toBeNull();
++        expect(barItemOfKey("readerPresetBar")).toBeNull();
++    });
++
++    it("switching off and on again restores the list without duplicates", () => {
++        const off = withBarItem(withBarItem([], "h4", false), "h4", false);
++        expect(off).toEqual(["h4"]);
++        expect(withBarItem(off, "image", false)).toEqual(["h4", "image"]);
++        expect(withBarItem(off, "h4", true)).toEqual([]);
++    });
++
++    it("keeps the extras hidden for someone who had switched the old single toggle off", () => {
++        expect(migrateBarExtras({ readerBarExtras: false })).toEqual({ readerBarHidden: ["pages", "undo", "missed"] });
++        expect(migrateBarExtras({ readerBarExtras: true })).toEqual({});
++        expect(migrateBarExtras({ readerBarExtras: false, readerBarHidden: [] })).toEqual({});
++        expect(migrateBarExtras(undefined)).toEqual({});
++    });
++});
+diff --git a/tests/unit/lecture-options.test.ts b/tests/unit/lecture-options.test.ts
+index 3124fd5..95933e1 100644
+--- a/tests/unit/lecture-options.test.ts
++++ b/tests/unit/lecture-options.test.ts
+@@ -12,7 +12,7 @@ const settings: Parameters<typeof lectureOptions>[0] = {
+     readerPenOnly: true,
+     readerPresetBar: true,
+     readerPresetBarPosition: "bottom",
+-    readerBarExtras: true,
++    readerBarHidden: [],
+     readerPenButtonAction: "none",
+     readerAutoReturnPreset: true,
+     readerDrawColor: "#000000",
+@@ -27,7 +27,7 @@ describe("lectureOptions", () => {
+             penExclusive: true,
+             presetBar: true,
+             presetBarPosition: "bottom",
+-            barExtras: true,
++            barHidden: "",
+             penButtonAction: "none",
+             autoReturnPreset: true,
+             drawColor: "#000000",
+@@ -83,11 +83,11 @@ describe("LectureOptionsSync", () => {
+ 
+     it("applies a value that changed back and forth", () => {
+         const t = make();
+-        t.set({ readerBarExtras: false });
++        t.set({ readerBarHidden: ["h4"] });
+         t.sync.sync();
+-        t.set({ readerBarExtras: true });
++        t.set({ readerBarHidden: [] });
+         t.sync.sync();
+-        expect(t.apply).toHaveBeenLastCalledWith({ barExtras: true });
++        expect(t.apply).toHaveBeenLastCalledWith({ barHidden: "" });
+     });
+ });
+ 
+@@ -119,8 +119,8 @@ describe("settings and the reader's action vocabulary", () => {
+         expect(section).toContain("undo, redo, nextPage, previousPage");
+     });
+ 
+-    it("tap to mark is off by default, the bar extras are on", () => {
++    it("tap to mark is off by default and no bar button is hidden", () => {
+         expect(DEFAULT_SETTINGS.readerTapMark).toBe("off");
+-        expect(DEFAULT_SETTINGS.readerBarExtras).toBe(true);
++        expect(DEFAULT_SETTINGS.readerBarHidden).toEqual([]);
+     });
+ });
+-- 
+2.43.0
+

@@ -18,7 +18,12 @@ With a highlight or underline preset active, a **short pen tap** (under about 8 
 - **Undo / redo of the last mark** (bar buttons, pen side button, hotkeys). Only new marks are undone, never an edit or a deletion; repeating steps further back. A one-second toast "Undone: Fact · Redo" appears; tapping it redoes.
 - **Pages:** ◀ ▶ and a "12 / 48" indicator in the bar, plus the actions `nextPage` / `previousPage`.
 - **Missed:** tap the *Missed* button, then tap the page. A sticky note with the text `- [ ] missed` is created and the previous tool comes back.
-- These bar extras can be switched off in the settings for a compact bar.
+
+### Choose what the bar shows
+Under *Preset bar buttons* in the settings every button has its own switch: page buttons, each preset (H1–H4, Title, Fact, Bold, Example, Definition, Question), Note, Image, Draw, Undo/redo, Missed and the Pen only switch. All are on by default. A hidden preset still works through its hotkey or side button action; *Next / Previous preset* skips it.
+
+### Hide the top toolbar
+The reader's top toolbar can be hidden for more room: with the setting *Hide the top toolbar*, the **Toolbar** button in the preset bar, or the action `toggleToolbar` (hotkey or pen side button). The setting decides how readers start; the button and shortcuts switch the open reader. While hidden, the toolbar's controls (including the sidebar button) are not reachable.
 
 ### Visible state
 The collapsed bar shows a chip with the active preset's color and label. A one-second label appears near the bar when the preset changes through the side button or a hotkey.
@@ -46,7 +51,7 @@ h3 = Alt+3
 image = Ctrl+Shift+I
 ```
 
-- Actions: `note`, `image`, `draw`, `text`, `eraser`, `pointer`, `penOnly`, `lastHeading`, `defaultPreset`, `nextPreset`, `previousPreset`, `undo`, `redo`, `nextPage`, `previousPage`, `h1`–`h4`, `title`, `fact`, `bold`, `example`, `definition`, `question`.
+- Actions: `note`, `image`, `draw`, `text`, `eraser`, `pointer`, `penOnly`, `lastHeading`, `defaultPreset`, `nextPreset`, `previousPreset`, `undo`, `redo`, `nextPage`, `previousPage`, `toggleToolbar`, `h1`–`h4`, `title`, `fact`, `bold`, `example`, `definition`, `question`.
 - Lines without a key are ignored. Hotkeys are disabled while you type in a text field and only work while the reader has focus.
 - Tool hotkeys (`note`, `image`, `draw`, `text`) toggle the tool, like Zotero's own Alt+digit shortcuts.
 
