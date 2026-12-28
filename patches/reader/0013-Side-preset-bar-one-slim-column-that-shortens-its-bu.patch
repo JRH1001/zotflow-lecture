@@ -1,0 +1,267 @@
+From bc35c46dde214a743cb973f4ef4dd395ec735a38 Mon Sep 17 00:00:00 2001
+From: ci <ci@x.invalid>
+Date: Mon, 28 Dec 2026 23:06:03 +0000
+Subject: [PATCH] Side preset bar: one slim column that shortens its buttons to
+ fit, instead of two or three columns
+
+---
+ src/common/bar-fit.mjs                        | 18 ++--
+ src/common/components/preset-bar.js           | 10 +--
+ .../stylesheets/components/_preset-bar.scss   | 82 ++++++++++++-------
+ test/common/bar-fit.test.mjs                  | 50 ++++++-----
+ 4 files changed, 98 insertions(+), 62 deletions(-)
+
+diff --git a/src/common/bar-fit.mjs b/src/common/bar-fit.mjs
+index 1fde7c0..60e021c 100644
+--- a/src/common/bar-fit.mjs
++++ b/src/common/bar-fit.mjs
+@@ -1,14 +1,18 @@
+-// A side bar (left/right) that is taller than the screen switches to two or three columns instead of cutting buttons
+-// off. Pure DOM measuring (test/common/bar-fit.test.mjs); the styles read the data-columns attribute.
++// A side bar (left/right) stays a single narrow column so it covers as little of the page as possible. When it is
++// taller than the screen its buttons get shorter; below the smallest size it scrolls (from the top, so nothing is ever
++// unreachable). Pure DOM measuring (test/common/bar-fit.test.mjs); the styles read --preset-size.
+ 
+-export const MAX_COLUMNS = 3;
++export const BUTTON_SIZES = [44, 40, 36, 32, 28, 26];
+ 
+-export function fitColumns(bar, position) {
+-	delete bar.dataset.columns;
++export function fitButtons(bar, position) {
++	bar.style.removeProperty('--preset-size');
+ 	if (position !== 'left' && position !== 'right') {
+ 		return;
+ 	}
+-	for (let columns = 2; columns <= MAX_COLUMNS && bar.scrollHeight > bar.clientHeight; columns++) {
+-		bar.dataset.columns = String(columns);
++	for (let size of BUTTON_SIZES) {
++		bar.style.setProperty('--preset-size', `${size}px`);
++		if (bar.scrollHeight <= bar.clientHeight) {
++			return;
++		}
+ 	}
+ }
+diff --git a/src/common/components/preset-bar.js b/src/common/components/preset-bar.js
+index b80a974..46a5c7c 100644
+--- a/src/common/components/preset-bar.js
++++ b/src/common/components/preset-bar.js
+@@ -2,7 +2,7 @@ import React, { Fragment, useLayoutEffect, useRef, useState } from 'react';
+ import cx from 'classnames';
+ import { presetBarPropsEqual, presetForTool } from '../presets.mjs';
+ import { toolLabel } from '../marks.mjs';
+-import { fitColumns } from '../bar-fit.mjs';
++import { fitButtons } from '../bar-fit.mjs';
+ 
+ // Arrow that points to the screen edge the bar sits at (open) / away from it (closed)
+ const COLLAPSE_GLYPHS = {
+@@ -41,14 +41,14 @@ function PresetBar({
+ 	let [collapsed, setCollapsed] = useState(false);
+ 	let barRef = useRef(null);
+ 	let hasPages = pagesCount > 0;
+-	// A side bar uses as many columns as it needs to fit the screen (landscape tablets). Measured only when its contents
+-	// or the window change.
++	// A side bar stays one narrow column; its buttons get shorter until it fits the screen (landscape tablets). Measured
++	// only when its contents or the window change.
+ 	useLayoutEffect(() => {
+ 		let bar = barRef.current;
+ 		if (!bar) {
+ 			return undefined;
+ 		}
+-		let fit = () => fitColumns(bar, position);
++		let fit = () => fitButtons(bar, position);
+ 		fit();
+ 		let win = bar.ownerDocument.defaultView;
+ 		win.addEventListener('resize', fit);
+@@ -143,7 +143,7 @@ function PresetBar({
+ 							</div>
+ 						)}
+ 						{(shown('undo') || shown('missed')) && (
+-							<div className="preset-group">
++							<div className="preset-group preset-marks">
+ 								{shown('undo') && iconButton('↶', 'Undo the last mark', onUndo)}
+ 								{shown('undo') && iconButton('↷', 'Redo the last undone mark', onRedo)}
+ 								{shown('missed') && (
+diff --git a/src/common/stylesheets/components/_preset-bar.scss b/src/common/stylesheets/components/_preset-bar.scss
+index a8926ba..b7e678b 100644
+--- a/src/common/stylesheets/components/_preset-bar.scss
++++ b/src/common/stylesheets/components/_preset-bar.scss
+@@ -265,15 +265,21 @@ body.lecture-toolbar-hidden {
+ 	}
+ }
+ 
+-// Side bars: never centre the content past the edge (what overflows at the top cannot even be scrolled to), sit in the
+-// space below the toolbar, and go into columns when one column is too tall (data-columns, see bar-fit.mjs)
++// Side bars: one narrow column so the page keeps its width. Never centre the content past the edge (what overflows at
++// the top cannot even be scrolled to), sit in the space below the toolbar, shorten the buttons to fit (bar-fit.mjs)
+ .preset-bar {
+ 	&.pos-left,
+ 	&.pos-right {
+ 		box-sizing: border-box;
+ 		justify-content: flex-start;
++		align-items: stretch;
+ 		top: calc(50% + 20px); // centred below the 41px toolbar
+ 		max-height: calc(100% - 57px);
++		width: 52px;
++		padding: 4px;
++		gap: 3px;
++		overflow-x: hidden;
++		scrollbar-width: none;
+ 
+ 		&[data-toolbar='hidden'] {
+ 			top: 50%;
+@@ -284,42 +290,60 @@ body.lecture-toolbar-hidden {
+ 			flex-shrink: 0;
+ 		}
+ 
+-		&[data-columns] {
+-			display: grid;
+-			grid-auto-flow: row dense;
+-			align-content: start;
++		.preset-group {
++			gap: 1px;
++			align-items: stretch;
++		}
++
++		.preset,
++		.preset-chip {
++			width: 100%;
++			min-width: 0;
++			height: var(--preset-size, 44px);
++			padding: 0;
++			border-radius: 8px;
++			font-size: 11px;
++			line-height: 1.05;
++			display: flex;
++			align-items: center;
+ 			justify-content: center;
+-			gap: 4px;
++			text-align: center;
++		}
+ 
+-			.preset-group {
+-				display: contents;
+-			}
++		.preset.underline {
++			box-shadow: inset 0 -4px 0 var(--preset-color);
++		}
+ 
+-			.preset-collapse,
+-			.toolbar-switch {
+-				grid-column: 1 / -1;
+-				justify-self: stretch;
+-			}
++		.preset.icon {
++			min-width: 0;
++			font-size: 15px;
++		}
++
++		.preset-collapse {
++			width: 100%;
++			height: 22px;
++		}
+ 
+-			// page buttons and "12 / 48" stay together in one row
+-			.preset-group.preset-pages {
+-				display: flex;
+-				flex-direction: row;
+-				justify-content: center;
+-				grid-column: 1 / -1;
++		// ◀ ▶ share a row (with "12 / 48" below), as do undo and redo
++		.preset-group.preset-pages,
++		.preset-group.preset-marks {
++			flex-direction: row;
++			flex-wrap: wrap;
+ 
+-				.preset-page {
+-					min-width: 52px;
+-				}
++			.preset.icon {
++				width: calc(50% - 1px);
+ 			}
+-		}
+ 
+-		&[data-columns='2'] {
+-			grid-template-columns: repeat(2, minmax(44px, max-content));
++			.preset.missed {
++				width: 100%;
++			}
+ 		}
+ 
+-		&[data-columns='3'] {
+-			grid-template-columns: repeat(3, minmax(44px, max-content));
++		.preset-page {
++			order: 1;
++			width: 100%;
++			min-width: 0;
++			font-size: 11px;
+ 		}
+ 	}
+ }
+diff --git a/test/common/bar-fit.test.mjs b/test/common/bar-fit.test.mjs
+index d99ec16..b32e91c 100644
+--- a/test/common/bar-fit.test.mjs
++++ b/test/common/bar-fit.test.mjs
+@@ -1,31 +1,39 @@
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+-import { fitColumns } from '../../src/common/bar-fit.mjs';
++import { BUTTON_SIZES, fitButtons } from '../../src/common/bar-fit.mjs';
+ 
+-// a bar whose content height shrinks with the number of columns
+-const bar = (contentHeight, room) => ({
+-	dataset: {},
+-	clientHeight: room,
+-	get scrollHeight() { return Math.max(room, Math.ceil(contentHeight / Number(this.dataset.columns || 1))); },
++// a column of `count` buttons in `room` pixels
++function bar(count, room) {
++	const vars = new Map();
++	return {
++		vars,
++		style: { setProperty: (k, v) => vars.set(k, v), removeProperty: (k) => vars.delete(k) },
++		clientHeight: room,
++		get scrollHeight() { return Math.max(room, count * parseInt(vars.get('--preset-size') ?? '44', 10)); },
++	};
++}
++
++test('full-size buttons when everything fits', () => {
++	const b = bar(10, 600);
++	fitButtons(b, 'right');
++	assert.equal(b.vars.get('--preset-size'), '44px');
+ });
+ 
+-test('one column when everything fits', () => {
+-	const b = bar(500, 600);
+-	fitColumns(b, 'right');
+-	assert.equal(b.dataset.columns, undefined);
++test('buttons get shorter until the column fits', () => {
++	const b = bar(19, 620);
++	fitButtons(b, 'left');
++	assert.equal(b.vars.get('--preset-size'), '32px');
+ });
+ 
+-test('two or three columns when it would be cut off, never more than three', () => {
+-	for (const [content, expected] of [[1000, '2'], [1500, '3'], [4000, '3']]) {
+-		const b = bar(content, 600);
+-		fitColumns(b, 'left');
+-		assert.equal(b.dataset.columns, expected, String(content));
+-	}
++test('never below the smallest size (the bar scrolls then)', () => {
++	const b = bar(40, 500);
++	fitButtons(b, 'right');
++	assert.equal(b.vars.get('--preset-size'), `${BUTTON_SIZES.at(-1)}px`);
+ });
+ 
+-test('top and bottom bars are left alone, and a stale column count is removed', () => {
+-	const b = bar(2000, 600);
+-	b.dataset.columns = '3';
+-	fitColumns(b, 'bottom');
+-	assert.equal(b.dataset.columns, undefined);
++test('top and bottom bars are left alone, and a stale size is removed', () => {
++	const b = bar(40, 500);
++	b.style.setProperty('--preset-size', '26px');
++	fitButtons(b, 'bottom');
++	assert.equal(b.vars.has('--preset-size'), false);
+ });
+-- 
+2.43.0
+
